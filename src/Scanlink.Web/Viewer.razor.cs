@@ -11,7 +11,6 @@ namespace Scanlink.Web;
 public partial class Viewer : ComponentBase
 {
     private const double PixelsPerMillimetre = 96d / 25.4d;
-    private const double PitchPx = 42;
     private const long MaxBytes = 256L * 1024 * 1024;
 
     private static readonly double[] Sensitivities = [1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200];
@@ -46,6 +45,8 @@ public partial class Viewer : ComponentBase
     private bool rulerDrag;
     private bool reportNote;
     private int paperWidth = 800;
+    private int stageHeight;
+    private double pitchPx = ChannelPitch.Comfortable;
     private double viewStart;
     private double uvPerMm = 7;
     private double mmPerSec = 30;
@@ -96,6 +97,9 @@ public partial class Viewer : ComponentBase
     private string CaliperStyle => $"height:{CaliperPx.ToString("0.0", invariant)}px";
 
     private string CaliperText => CaliperUv.ToString("0", invariant) + " мкВ";
+
+    private string LabelStyle =>
+        $"height:{pitchPx.ToString("0", invariant)}px;font-size:{(pitchPx >= 20 ? 13 : pitchPx >= 14 ? 11 : 9).ToString(invariant)}px";
 
     private string Summary
     {
@@ -154,11 +158,10 @@ public partial class Viewer : ComponentBase
         if (module is null || string.IsNullOrEmpty(paper.Id))
             return;
 
-        var width = await module.InvokeAsync<int>("width", paper);
-        if (width < 40 || width == paperWidth)
+        var changed = await ReadViewport();
+        if (!changed)
             return;
 
-        paperWidth = width;
         viewStart = Clamp(viewStart);
         await DrawCore();
         await InvokeAsync(StateHasChanged);
@@ -280,7 +283,7 @@ public partial class Viewer : ComponentBase
             markEnd = markStart;
             markText = null;
             await module.InvokeVoidAsync("capture", canvas, args.PointerId);
-            await DrawCore();
+            await ShowMark();
             return;
         }
 
@@ -295,7 +298,7 @@ public partial class Viewer : ComponentBase
         {
             markEnd = TimeAt(args.OffsetX);
             markText = Math.Abs(markEnd.Value - markStart!.Value).ToString("0.00", russian) + " с";
-            await DrawCore();
+            await ShowMark();
             return;
         }
 
@@ -331,7 +334,7 @@ public partial class Viewer : ComponentBase
         if (end - start < 0.004)
         {
             ClearMark();
-            await DrawCore();
+            await ShowMark();
             return;
         }
 
@@ -339,7 +342,7 @@ public partial class Viewer : ComponentBase
         if (markChannel < 0 || markChannel >= waves.Length)
         {
             ClearMark();
-            await DrawCore();
+            await ShowMark();
             return;
         }
 
@@ -350,36 +353,87 @@ public partial class Viewer : ComponentBase
         var readStart = Math.Max(0, start - pad);
         var readEnd = Math.Min(recording.RecordedSpanSeconds, end + pad);
         double? peak = null;
-        if (readEnd - readStart >= 1e-6)
+        await SetBusy(true);
+        try
         {
-            var window = recording.ReadPhysical(signal.Index, readStart, readEnd - readStart);
-            if (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.Notch50Hz)
-                DisplayFilterEngine.Apply(window.Samples, rate, filter);
-            var from = (int)Math.Round((start - readStart) * rate, MidpointRounding.AwayFromZero);
-            var count = (int)Math.Round((end - start) * rate, MidpointRounding.AwayFromZero);
-            from = Math.Clamp(from, 0, window.Samples.Length);
-            count = Math.Clamp(count, 0, window.Samples.Length - from);
-            peak = WaveMeasure.PeakToPeak(window.Samples.AsSpan(from, count));
+            if (readEnd - readStart >= 1e-6)
+            {
+                var window = recording.ReadPhysical(signal.Index, readStart, readEnd - readStart);
+                if (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.Notch50Hz)
+                    DisplayFilterEngine.Apply(window.Samples, rate, filter);
+                var from = (int)Math.Round((start - readStart) * rate, MidpointRounding.AwayFromZero);
+                var count = (int)Math.Round((end - start) * rate, MidpointRounding.AwayFromZero);
+                from = Math.Clamp(from, 0, window.Samples.Length);
+                count = Math.Clamp(count, 0, window.Samples.Length - from);
+                peak = WaveMeasure.PeakToPeak(window.Samples.AsSpan(from, count));
+            }
+        }
+        finally
+        {
+            await SetBusy(false);
         }
 
         markText = peak is null
             ? (end - start).ToString("0.00", russian) + " с"
             : (end - start).ToString("0.00", russian) + " с  " + peak.Value.ToString("0.00", russian) + " мкВ";
-        await DrawCore();
+        await ShowMark();
     }
+
+    private async Task ShowMark()
+    {
+        if (module is null)
+            return;
+        await module.InvokeVoidAsync("moveMark", CurrentMark());
+    }
+
+    private MarkPayload? CurrentMark() =>
+        markStart is double markFrom && markEnd is double markTo
+            ? new MarkPayload
+            {
+                StartSeconds = markFrom,
+                EndSeconds = markTo,
+                Channel = markChannel,
+                Text = markText,
+            }
+            : null;
 
     private async Task MeasureAndDraw()
     {
         if (module is null || string.IsNullOrEmpty(paper.Id))
             return;
-        var width = await module.InvokeAsync<int>("width", paper);
-        var widthChanged = width >= 40 && width != paperWidth;
-        if (width >= 40)
-            paperWidth = width;
+        var changed = await ReadViewport();
         viewStart = Clamp(viewStart);
         await DrawCore();
-        if (widthChanged)
+        if (changed)
             StateHasChanged();
+    }
+
+    private async Task<bool> ReadViewport()
+    {
+        var js = module ?? throw new InvalidOperationException();
+        var width = await js.InvokeAsync<int>("width", paper);
+        var height = string.IsNullOrEmpty(stage.Id) ? 0 : await js.InvokeAsync<int>("height", stage);
+        var changed = false;
+        if (width >= 40 && width != paperWidth)
+        {
+            paperWidth = width;
+            changed = true;
+        }
+
+        if (height >= 40 && height != stageHeight)
+        {
+            stageHeight = height;
+            changed = true;
+        }
+
+        var nextPitch = ChannelPitch.Fit(stageHeight, Waves.Count());
+        if (Math.Abs(nextPitch - pitchPx) > 0.1)
+        {
+            pitchPx = nextPitch;
+            changed = true;
+        }
+
+        return changed;
     }
 
     private async Task DrawCore()
@@ -391,6 +445,7 @@ public partial class Viewer : ComponentBase
         }
 
         drawing = true;
+        await SetBusy(true);
         try
         {
             do
@@ -403,7 +458,15 @@ public partial class Viewer : ComponentBase
         finally
         {
             drawing = false;
+            await SetBusy(false);
         }
+    }
+
+    private async Task SetBusy(bool on)
+    {
+        if (module is null)
+            return;
+        await module.InvokeVoidAsync("busy", on);
     }
 
     private async Task DrawOnce()
@@ -460,19 +523,11 @@ public partial class Viewer : ComponentBase
         {
             UvPerMm = uvPerMm,
             PxPerMm = PixelsPerMillimetre,
-            PitchPx = PitchPx,
+            PitchPx = pitchPx,
             StartSeconds = start,
             VisibleSeconds = visible,
             Channels = channels,
-            Mark = markStart is double markFrom && markEnd is double markTo
-                ? new MarkPayload
-                {
-                    StartSeconds = markFrom,
-                    EndSeconds = markTo,
-                    Channel = markChannel,
-                    Text = markText,
-                }
-                : null,
+            Mark = CurrentMark(),
         };
         await module.InvokeVoidAsync("draw", canvas, frame);
         if (!string.IsNullOrEmpty(rulerCanvas.Id))
@@ -505,7 +560,7 @@ public partial class Viewer : ComponentBase
         var count = Waves.Count();
         if (count == 0)
             return 0;
-        return Math.Clamp((int)Math.Floor(offsetY / PitchPx), 0, count - 1);
+        return Math.Clamp((int)Math.Floor(offsetY / pitchPx), 0, count - 1);
     }
 
     private double TimeAt(double offsetX)
