@@ -9,9 +9,15 @@ public class ChannelPitchTests
     }
 
     [Fact]
-    public void Few_channels_stay_at_the_comfortable_pitch()
+    public void Few_channels_grow_to_fill_the_viewport()
     {
-        Assert.Equal(ChannelPitch.Comfortable, ChannelPitch.Fit(700, 4));
+        Assert.Equal(175, ChannelPitch.Fit(700, 4));
+    }
+
+    [Fact]
+    public void Sixteen_channels_grow_past_the_old_comfortable_pitch()
+    {
+        Assert.Equal(50, ChannelPitch.Fit(800, 16));
     }
 
     [Fact]

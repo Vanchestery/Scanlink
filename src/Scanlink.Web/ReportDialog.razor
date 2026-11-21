@@ -1,0 +1,158 @@
+@if (Open)
+{
+    <div class="report-layer">
+        <section class="report-card" role="dialog" aria-modal="true" aria-labelledby="report-title">
+            <header class="report-head no-print">
+                <h2 id="report-title">@Title</h2>
+                @if (StepLabel is not null)
+                {
+                    <span class="report-step">@StepLabel</span>
+                }
+                <button type="button" class="report-x" @onclick="Close">×</button>
+            </header>
+
+            @if (step == ReportStep.Setup)
+            {
+                <div class="report-block no-print">
+                    <h3>Параметры протокола</h3>
+                    <label class="report-check"><input type="checkbox" @bind="Draft.IncludePatient" /> Данные пациента</label>
+                    <label class="report-check"><input type="checkbox" @bind="Draft.IncludeDoctor" /> Данные врача и медицинского учреждения</label>
+                </div>
+                @if (!Draft.IncludePatient)
+                {
+                    <TemplatePicker Draft="Draft" />
+                }
+                <p class="hint">Протокол остаётся в браузере и никуда не отправляется.</p>
+                <footer class="report-actions">
+                    <button type="button" class="button" @onclick="Start">Начать</button>
+                </footer>
+            }
+            else if (step == ReportStep.Patient)
+            {
+                <TemplatePicker Draft="Draft" Changed="Refresh" />
+                <div class="report-grid no-print">
+                    <h3>Паспортные данные</h3>
+                    <label>ФИО пациента<input @bind="Draft.PatientName" maxlength="200" /></label>
+                    <div class="report-sex">
+                        <span>Пол</span>
+                        <button type="button" class="@(Draft.Sex == "Мужской" ? "on" : null)" @onclick='() => Draft.Sex = "Мужской"'>Мужской</button>
+                        <button type="button" class="@(Draft.Sex == "Женский" ? "on" : null)" @onclick='() => Draft.Sex = "Женский"'>Женский</button>
+                    </div>
+                    <div class="report-age">
+                        <span>Возраст</span>
+                        <button type="button" @onclick="DecreaseAge">−</button>
+                        <strong>@Draft.Age</strong>
+                        <button type="button" @onclick="IncreaseAge">+</button>
+                        <span>лет</span>
+                    </div>
+                    <p class="hint">На момент обследования</p>
+                    <h3>Медицинские данные</h3>
+                    <label>Диагноз<input @bind="Draft.Diagnosis" maxlength="500" /></label>
+                    <label>Заключение<textarea @bind="Draft.Conclusion" maxlength="4000" rows="4"></textarea></label>
+                </div>
+                <footer class="report-actions">
+                    <button type="button" class="button" @onclick="Next">Далее</button>
+                    <button type="button" class="button ghost" @onclick="Back">Назад</button>
+                </footer>
+            }
+            else if (step == ReportStep.Doctor)
+            {
+                <div class="report-grid no-print">
+                    <h3>Врач</h3>
+                    <label>ФИО врача<input @bind="Draft.DoctorName" maxlength="200" /></label>
+                    <h3>Медицинское учреждение</h3>
+                    <label>Название медицинского учреждения<input @bind="Draft.Institution" maxlength="300" /></label>
+                    <label class="button ghost file">
+                        Загрузить логотип
+                        <InputFile OnChange="LoadLogo" accept="image/png,image/jpeg,image/webp" />
+                    </label>
+                    @if (logoError is not null)
+                    {
+                        <p class="error">@logoError</p>
+                    }
+                    @if (Draft.LogoDataUrl is not null)
+                    {
+                        <img class="report-logo" src="@Draft.LogoDataUrl" alt="Логотип учреждения" />
+                    }
+                </div>
+                <footer class="report-actions">
+                    <button type="button" class="button" @onclick="Next">Далее</button>
+                    <button type="button" class="button ghost" @onclick="Back">Назад</button>
+                </footer>
+            }
+            else if (step == ReportStep.Protocol)
+            {
+                <div class="report-scroll no-print">
+                    @foreach (var group in Draft.Catalog.Groups)
+                    {
+                        <section class="report-block">
+                            <h3>@group.Title</h3>
+                            @foreach (var field in group.Fields)
+                            {
+                                <div class="report-field">
+                                    <span>@field.Title</span>
+                                    <ChoiceMenu Value="@Draft.Answer(field.Key)" Choices="field.Choices" Changed="(text) => Pick(field.Key, text)" />
+                                </div>
+                            }
+                        </section>
+                    }
+                </div>
+                <footer class="report-actions">
+                    <button type="button" class="button" @onclick="FormProtocol">Сформировать протокол</button>
+                    <button type="button" class="button ghost" @onclick="Back">Назад</button>
+                </footer>
+            }
+            else
+            {
+                <footer class="report-actions">
+                    <button type="button" class="button" @onclick="PrintProtocol">Печать</button>
+                    <button type="button" class="button ghost" @onclick="Back">Назад</button>
+                </footer>
+                <article class="protocol-sheet">
+                    <header class="protocol-head">
+                        <div>
+                            <h2>Протокол ЭЭГ-обследования</h2>
+                            <p>@ExamLine</p>
+                        </div>
+                        @if (Draft.LogoDataUrl is not null)
+                        {
+                            <img src="@Draft.LogoDataUrl" alt="" />
+                        }
+                    </header>
+                    @if (Draft.IncludePatient)
+                    {
+                        <h3>Данные пациента</h3>
+                        <dl>
+                            <dt>ФИО</dt><dd>@Show(Draft.PatientName)</dd>
+                            <dt>Пол</dt><dd>@Show(Draft.Sex)</dd>
+                            <dt>Возраст, лет</dt><dd>@Draft.Age</dd>
+                            <dt>Диагноз</dt><dd>@Show(Draft.Diagnosis)</dd>
+                        </dl>
+                    }
+                    <h3>@Draft.Catalog.Title</h3>
+                    @foreach (var group in Draft.Catalog.Groups)
+                    {
+                        <h4>@group.Title</h4>
+                        <dl>
+                            @foreach (var field in group.Fields)
+                            {
+                                <dt>@field.Title</dt>
+                                <dd><i class="dot @Draft.Catalog.ToneOf(field.Key, Draft.Answer(field.Key))"></i>@Draft.Answer(field.Key)</dd>
+                            }
+                        </dl>
+                    }
+                    @if (Draft.IncludePatient)
+                    {
+                        <h3>Заключение</h3>
+                        <p>@Show(Draft.Conclusion)</p>
+                    }
+                    @if (Draft.IncludeDoctor)
+                    {
+                        <h3>Врач</h3>
+                        <p>@Show(Draft.DoctorName)</p>
+                    }
+                </article>
+            }
+        </section>
+    </div>
+}

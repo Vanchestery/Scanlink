@@ -14,7 +14,7 @@
             </div>
             <button type="button" class="button ghost no-print @(rulerOn ? "on" : null)" @onclick="ToggleRuler" disabled="@NoWaves">Линейка</button>
             <button type="button" class="button ghost no-print" @onclick="Print" disabled="@NoWaves">Печать</button>
-            <button type="button" class="button ghost no-print" @onclick="ToggleReport" disabled="@NoWaves">Отчет</button>
+            <button type="button" class="button ghost no-print" @onclick="OpenReport" disabled="@NoWaves">Отчет</button>
         </div>
         <div class="row controls no-print">
             <label>
@@ -59,6 +59,22 @@
                 <input type="checkbox" checked="@notch" @onchange="OnNotch" disabled="@NoWaves" />
                 режектор 50 Гц
             </label>
+            <details class="channel-menu no-print" disabled="@NoWaves">
+                <summary>Видимость каналов</summary>
+                <div class="channel-panel">
+                    <label>
+                        <input type="checkbox" checked="@AllShown" @onchange="ToggleAllChannels" disabled="@NoWaves" />
+                        Все каналы
+                    </label>
+                    @foreach (var signal in Waves)
+                    {
+                        <label>
+                            <input type="checkbox" checked="@IsShown(signal)" @onchange="(e) => ToggleChannel(signal, e)" disabled="@NoWaves" />
+                            @signal.Label
+                        </label>
+                    }
+                </div>
+            </details>
             <span class="window">@WindowLabel</span>
         </div>
         <p class="print-only">@PrintSummary</p>
@@ -69,10 +85,6 @@
         @if (error is not null)
         {
             <p class="error">@error</p>
-        }
-        @if (reportNote)
-        {
-            <p class="hint">Форма отчёта будет позже: ФИО, возраст и пол, шапка из профиля врача. Протокол со списками ждёт описание.</p>
         }
         <p class="hint no-print">Файл остаётся в браузере и никуда не отправляется. Тяните ленту мышью. Линейкой обведите комплекс.</p>
     </header>
@@ -91,11 +103,15 @@
             {
                 <p class="empty">В файле нет каналов с кривой.</p>
             }
+            else if (!Shown.Any())
+            {
+                <p class="empty">Все каналы скрыты. Верните их в списке «Видимость каналов».</p>
+            }
             else
             {
                 <div class="sheet">
                     <div class="labels">
-                        @foreach (var signal in Waves)
+                        @foreach (var signal in Shown)
                         {
                             <div class="label" style="@LabelStyle" title="@signal.Label">@signal.Label</div>
                         }
@@ -110,7 +126,7 @@
                 </div>
             }
         </div>
-        <div class="busy" aria-hidden="true"><i></i></div>
+        <div class="busy" aria-hidden="true"><div class="chip"><i></i><span>Считаю ленту</span></div></div>
         @if (ShowPaper)
         {
             <div class="caliper" style="@CaliperStyle">
@@ -128,4 +144,5 @@
             </footer>
         }
     </div>
+    <ReportDialog Open="reportOpen" Draft="reportDraft" ExamStart="@(recording?.Start ?? default)" DurationSeconds="@(recording?.RecordedSpanSeconds ?? 0)" OnClose="CloseReport" />
 </div>

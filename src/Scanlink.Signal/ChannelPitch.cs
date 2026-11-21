@@ -1,8 +1,8 @@
 namespace Scanlink.Signal;
 
 /// <summary>
-/// Высота дорожки так, чтобы все каналы поместились в видимую область.
-/// Больше комфортных 42 пикселей дорожка не растёт: пустое место остаётся под лентой.
+/// Высота дорожки на всю видимую область: каналов много — ряд ниже,
+/// каналов мало — ряд выше, пустой полосы под лентой нет.
 /// </summary>
 public static class ChannelPitch
 {
@@ -13,7 +13,6 @@ public static class ChannelPitch
         if (viewportPx <= 0 || channels <= 0)
             return Comfortable;
 
-        var fitted = Math.Floor(viewportPx / (double)channels);
-        return Math.Max(1, Math.Min(Comfortable, fitted));
+        return Math.Max(1, Math.Floor(viewportPx / (double)channels));
     }
 }

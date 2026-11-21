@@ -43,7 +43,9 @@ public partial class Viewer : ComponentBase
     private bool drawAgain;
     private bool rulerOn;
     private bool rulerDrag;
-    private bool reportNote;
+    private bool reportOpen;
+    private readonly HashSet<int> hiddenChannels = [];
+    private ReportDraft reportDraft = new();
     private int paperWidth = 800;
     private int stageHeight;
     private double pitchPx = ChannelPitch.Comfortable;
@@ -59,16 +61,21 @@ public partial class Viewer : ComponentBase
     private double? markEnd;
     private int markChannel;
     private string? markText;
+    private long breathedAt;
 
     private bool NoWaves => recording is null || !Waves.Any();
 
-    private bool ShowPaper => !loading && !NoWaves;
+    private bool ShowPaper => !loading && Shown.Any();
+
+    private bool AllShown => Waves.Any() && hiddenChannels.Count == 0;
 
     private bool notchSkipped =>
         notch && Waves.Any(signal => signal.SampleRateHz is double rate && 50 >= rate * 0.45);
 
     private IEnumerable<EdfSignal> Waves =>
         recording?.Signals.Where(signal => !signal.IsAnnotation && signal.SampleRateHz is > 0) ?? [];
+
+    private IEnumerable<EdfSignal> Shown => Waves.Where(signal => !hiddenChannels.Contains(signal.Index));
 
     private double VisibleSeconds =>
         paperWidth < 40 ? 10 : paperWidth / PixelsPerMillimetre / mmPerSec;
@@ -109,7 +116,10 @@ public partial class Viewer : ComponentBase
                 return "файл никуда не уходит";
             var rate = Waves.Select(signal => signal.SampleRateHz).FirstOrDefault();
             var rateText = rate is null ? "" : $" · {rate:0} Гц";
-            return $"{recording.Kind} · {FormatClock(recording.RecordedSpanSeconds)} · {Waves.Count()} кан.{rateText}";
+            var total = Waves.Count();
+            var visible = Shown.Count();
+            var countText = visible == total ? $"{total} кан." : $"{visible} из {total} кан.";
+            return $"{recording.Kind} · {FormatClock(recording.RecordedSpanSeconds)} · {countText}{rateText}";
         }
     }
 
@@ -262,7 +272,9 @@ public partial class Viewer : ComponentBase
         await DrawCore();
     }
 
-    private void ToggleReport() => reportNote = !reportNote;
+    private void OpenReport() => reportOpen = true;
+
+    private void CloseReport() => reportOpen = false;
 
     private async Task Print()
     {
@@ -338,7 +350,7 @@ public partial class Viewer : ComponentBase
             return;
         }
 
-        var waves = Waves.ToArray();
+        var waves = Shown.ToArray();
         if (markChannel < 0 || markChannel >= waves.Length)
         {
             ClearMark();
@@ -426,7 +438,7 @@ public partial class Viewer : ComponentBase
             changed = true;
         }
 
-        var nextPitch = ChannelPitch.Fit(stageHeight, Waves.Count());
+        var nextPitch = ChannelPitch.Fit(stageHeight, Shown.Count());
         if (Math.Abs(nextPitch - pitchPx) > 0.1)
         {
             pitchPx = nextPitch;
@@ -446,6 +458,7 @@ public partial class Viewer : ComponentBase
 
         drawing = true;
         await SetBusy(true);
+        await Breathe(force: true);
         try
         {
             do
@@ -460,6 +473,19 @@ public partial class Viewer : ComponentBase
             drawing = false;
             await SetBusy(false);
         }
+    }
+
+    private async Task Breathe(bool force = false)
+    {
+        if (module is null)
+            return;
+
+        var now = Environment.TickCount64;
+        if (!force && now - breathedAt < 48)
+            return;
+
+        breathedAt = now;
+        await module.InvokeVoidAsync("breathe");
     }
 
     private async Task SetBusy(bool on)
@@ -478,46 +504,9 @@ public partial class Viewer : ComponentBase
         var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
         var visible = VisibleSeconds;
         var start = Clamp(viewStart);
-        var waves = Waves.ToArray();
-        var channels = new ChannelPayload[waves.Length];
-        for (var i = 0; i < waves.Length; i++)
-        {
-            var signal = waves[i];
-            var rate = signal.SampleRateHz!.Value;
-            var readStart = Math.Max(0, start - pad);
-            var readEnd = Math.Min(recording.RecordedSpanSeconds, start + visible + pad);
-            if (readEnd - readStart < 1e-6)
-            {
-                channels[i] = Blank(paperWidth);
-                continue;
-            }
-
-            var window = recording.ReadPhysical(signal.Index, readStart, readEnd - readStart);
-            if (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.Notch50Hz)
-                DisplayFilterEngine.Apply(window.Samples, rate, filter);
-
-            var from = (int)Math.Round((start - readStart) * rate, MidpointRounding.AwayFromZero);
-            var count = (int)Math.Round(visible * rate, MidpointRounding.AwayFromZero);
-            from = Math.Clamp(from, 0, window.Samples.Length);
-            count = Math.Clamp(count, 0, window.Samples.Length - from);
-            var expected = Math.Max(count, (int)Math.Round(visible * rate, MidpointRounding.AwayFromZero));
-            var slice = new double[expected];
-            Array.Fill(slice, double.NaN);
-            if (count > 0)
-                Array.Copy(window.Samples, from, slice, 0, Math.Min(count, expected));
-            var raster = TraceRaster.Decimate(slice, paperWidth);
-            channels[i] = new ChannelPayload
-            {
-                Lower = Box(raster.Lower),
-                Upper = Box(raster.Upper),
-            };
-        }
-
-        if (!string.IsNullOrEmpty(stage.Id) && !string.IsNullOrEmpty(timebar.Id))
-        {
-            var gutter = await module.InvokeAsync<int>("scrollbar", stage);
-            await module.InvokeVoidAsync("padRight", timebar, gutter);
-        }
+        var waves = Shown.ToArray();
+        if (waves.Length == 0)
+            return;
 
         var frame = new DrawFrame
         {
@@ -526,12 +515,64 @@ public partial class Viewer : ComponentBase
             PitchPx = pitchPx,
             StartSeconds = start,
             VisibleSeconds = visible,
-            Channels = channels,
-            Mark = CurrentMark(),
+            Count = waves.Length,
         };
-        await module.InvokeVoidAsync("draw", canvas, frame);
-        if (!string.IsNullOrEmpty(rulerCanvas.Id))
-            await module.InvokeVoidAsync("drawRuler", rulerCanvas, frame);
+        await module.InvokeVoidAsync("beginDraft", canvas, frame);
+        var open = true;
+        try
+        {
+            for (var i = 0; i < waves.Length; i++)
+            {
+                var channel = RasterChannel(waves[i], filter, pad, start, visible);
+                await module.InvokeVoidAsync("draftChannel", i, channel.Lower, channel.Upper);
+                await Breathe();
+            }
+
+            if (!string.IsNullOrEmpty(stage.Id) && !string.IsNullOrEmpty(timebar.Id))
+            {
+                var gutter = await module.InvokeAsync<int>("scrollbar", stage);
+                await module.InvokeVoidAsync("padRight", timebar, gutter);
+            }
+
+            await module.InvokeVoidAsync("commitDraft", canvas, CurrentMark());
+            open = false;
+            if (!string.IsNullOrEmpty(rulerCanvas.Id))
+                await module.InvokeVoidAsync("drawRuler", rulerCanvas, frame);
+        }
+        finally
+        {
+            if (open)
+                await module.InvokeVoidAsync("cancelDraft");
+        }
+    }
+
+    private ChannelPayload RasterChannel(EdfSignal signal, DisplayFilter filter, double pad, double start, double visible)
+    {
+        var rate = signal.SampleRateHz!.Value;
+        var readStart = Math.Max(0, start - pad);
+        var readEnd = Math.Min(recording!.RecordedSpanSeconds, start + visible + pad);
+        if (readEnd - readStart < 1e-6)
+            return Blank(paperWidth);
+
+        var window = recording.ReadPhysical(signal.Index, readStart, readEnd - readStart);
+        if (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.Notch50Hz)
+            DisplayFilterEngine.Apply(window.Samples, rate, filter);
+
+        var from = (int)Math.Round((start - readStart) * rate, MidpointRounding.AwayFromZero);
+        var count = (int)Math.Round(visible * rate, MidpointRounding.AwayFromZero);
+        from = Math.Clamp(from, 0, window.Samples.Length);
+        count = Math.Clamp(count, 0, window.Samples.Length - from);
+        var expected = Math.Max(count, (int)Math.Round(visible * rate, MidpointRounding.AwayFromZero));
+        var slice = new double[expected];
+        Array.Fill(slice, double.NaN);
+        if (count > 0)
+            Array.Copy(window.Samples, from, slice, 0, Math.Min(count, expected));
+        var raster = TraceRaster.Decimate(slice, paperWidth);
+        return new ChannelPayload
+        {
+            Lower = Box(raster.Lower),
+            Upper = Box(raster.Upper),
+        };
     }
 
     private void Swap(EdfRecording opened, MemoryStream buffer, string name)
@@ -542,7 +583,9 @@ public partial class Viewer : ComponentBase
         held = buffer;
         fileName = name;
         viewStart = 0;
-        reportNote = false;
+        reportOpen = false;
+        reportDraft = new ReportDraft();
+        hiddenChannels.Clear();
         ClearMark();
     }
 
@@ -555,9 +598,41 @@ public partial class Viewer : ComponentBase
         rulerDrag = false;
     }
 
+    private bool IsShown(EdfSignal signal) => !hiddenChannels.Contains(signal.Index);
+
+    private async Task ToggleChannel(EdfSignal signal, ChangeEventArgs args)
+    {
+        if (args.Value is true)
+            hiddenChannels.Remove(signal.Index);
+        else
+            hiddenChannels.Add(signal.Index);
+        await VisibilityChanged();
+    }
+
+    private async Task ToggleAllChannels(ChangeEventArgs args)
+    {
+        hiddenChannels.Clear();
+        if (args.Value is not true)
+        {
+            foreach (var signal in Waves)
+                hiddenChannels.Add(signal.Index);
+        }
+
+        await VisibilityChanged();
+    }
+
+    private async Task VisibilityChanged()
+    {
+        ClearMark();
+        if (!Shown.Any())
+            return;
+
+        redrawQueued = true;
+    }
+
     private int ChannelAt(double offsetY)
     {
-        var count = Waves.Count();
+        var count = Shown.Count();
         if (count == 0)
             return 0;
         return Math.Clamp((int)Math.Floor(offsetY / pitchPx), 0, count - 1);
@@ -619,6 +694,7 @@ public partial class Viewer : ComponentBase
         public double PitchPx { get; set; }
         public double StartSeconds { get; set; }
         public double VisibleSeconds { get; set; }
+        public int Count { get; set; }
         public ChannelPayload[] Channels { get; set; } = [];
         public MarkPayload? Mark { get; set; }
     }

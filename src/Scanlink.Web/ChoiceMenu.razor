@@ -1,0 +1,25 @@
+@namespace Scanlink.Web
+
+<button type="button" class="choice-closed @(open ? "open" : null)" @ref="anchor" @onclick="Toggle" aria-expanded="@open" aria-haspopup="listbox">
+    <i class="dot @CurrentTone"></i>
+    <span>@Value</span>
+    <i class="choice-chevron"></i>
+</button>
+@if (open)
+{
+    <div class="choice-backdrop" @onclick="Close"></div>
+    <div class="choice-pop" style="@PopStyle" tabindex="-1" role="listbox" @ref="pop" @onkeydown="OnKey">
+        @foreach (var choice in Choices)
+        {
+            var selected = choice.Text == Value;
+            <button type="button" class="choice-row @(selected ? "on" : null)" role="option" aria-selected="@selected" @onclick="() => Choose(choice.Text)">
+                <i class="dot @choice.Tone"></i>
+                <span>@choice.Text</span>
+                @if (selected)
+                {
+                    <span class="choice-mark">✓</span>
+                }
+            </button>
+        }
+    </div>
+}

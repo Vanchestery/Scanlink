@@ -1,0 +1,28 @@
+@namespace Scanlink.Web
+@implements IAsyncDisposable
+
+<div class="report-block no-print">
+    <h3>Шаблон</h3>
+    <label class="report-field">
+        <span>Готовые и сохранённые</span>
+        <select value="@Selection" @onchange="Choose">
+            @foreach (var catalog in ProtocolCatalogs.BuiltIn)
+            {
+                <option value="@catalog.Id">@catalog.Title</option>
+            }
+            @foreach (var saved in templates)
+            {
+                <option value="@SavedValue(saved.Name)">@saved.Name</option>
+            }
+        </select>
+    </label>
+    <div class="report-save">
+        <input @bind="draftName" @bind:event="oninput" maxlength="80" placeholder="Имя нового шаблона" />
+        <button type="button" class="button ghost" @onclick="Save">Сохранить шаблон</button>
+    </div>
+    @if (notice is not null)
+    {
+        <p class="hint">@notice</p>
+    }
+    <p class="hint">Шаблон хранится в этом браузере: списки описания и заключение, без фамилии пациента.</p>
+</div>
