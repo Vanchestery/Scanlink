@@ -1,0 +1,108 @@
+@implements IAsyncDisposable
+
+<div class="app">
+    <header>
+        <div class="row">
+            <label class="button file">
+                Открыть
+                <InputFile OnChange="OpenFile" accept=".edf,.bdf,.EDF,.BDF" disabled="@loading" />
+            </label>
+            <button type="button" class="button ghost" @onclick="OpenExample" disabled="@loading">Пример</button>
+            <div class="title">
+                <strong>@(fileName ?? "Лента ЭЭГ")</strong>
+                <span>@Summary</span>
+            </div>
+        </div>
+        <div class="row controls">
+            <label>
+                мкВ/мм
+                <select value="@uvPerMm.ToString(System.Globalization.CultureInfo.InvariantCulture)" @onchange="OnUv" disabled="@NoWaves">
+                    @foreach (var value in Sensitivities)
+                    {
+                        <option value="@value.ToString(System.Globalization.CultureInfo.InvariantCulture)">@value</option>
+                    }
+                </select>
+            </label>
+            <label>
+                мм/с
+                <select value="@mmPerSec.ToString(System.Globalization.CultureInfo.InvariantCulture)" @onchange="OnSpeed" disabled="@NoWaves">
+                    @foreach (var value in Speeds)
+                    {
+                        <option value="@value.ToString(System.Globalization.CultureInfo.InvariantCulture)">@value.ToString(System.Globalization.CultureInfo.InvariantCulture)</option>
+                    }
+                </select>
+            </label>
+            <label>
+                ФВЧ
+                <select value="@FormatOptional(highPass)" @onchange="OnHighPass" disabled="@NoWaves">
+                    <option value="">выкл</option>
+                    @foreach (var value in HighPassOptions)
+                    {
+                        <option value="@value.ToString(System.Globalization.CultureInfo.InvariantCulture)">@value.ToString(System.Globalization.CultureInfo.InvariantCulture) Гц</option>
+                    }
+                </select>
+            </label>
+            <label>
+                ФНЧ
+                <select value="@FormatOptional(lowPass)" @onchange="OnLowPass" disabled="@NoWaves">
+                    <option value="">выкл</option>
+                    @foreach (var value in LowPassOptions)
+                    {
+                        <option value="@value.ToString(System.Globalization.CultureInfo.InvariantCulture)">@value.ToString(System.Globalization.CultureInfo.InvariantCulture) Гц</option>
+                    }
+                </select>
+            </label>
+            <label class="check">
+                <input type="checkbox" checked="@notch" @onchange="OnNotch" disabled="@NoWaves" />
+                режектор 50 Гц
+            </label>
+            <span class="window">@WindowLabel</span>
+        </div>
+        <input class="scrub" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
+               value="@viewStart.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+               @oninput="Slide" disabled="@NoWaves" />
+        @if (notchSkipped)
+        {
+            <p class="hint">Режектор 50 Гц пропущен: для этой частоты дискретизации он попал бы на край спектра.</p>
+        }
+        @if (error is not null)
+        {
+            <p class="error">@error</p>
+        }
+        <p class="hint">Файл остаётся в браузере и никуда не отправляется. Тяните ленту мышью.</p>
+    </header>
+
+    <div class="stage">
+        @if (loading)
+        {
+            <p class="empty">Читаю файл…</p>
+        }
+        else if (recording is null)
+        {
+            <p class="empty">Откройте EDF или BDF с диска либо нажмите «Пример».</p>
+        }
+        else if (NoWaves)
+        {
+            <p class="empty">В файле нет каналов с кривой.</p>
+        }
+        else
+        {
+            <div class="sheet">
+                <div class="labels">
+                    <div class="ruler-gap"></div>
+                    @foreach (var signal in Waves)
+                    {
+                        <div class="label" title="@signal.Label">@signal.Label</div>
+                    }
+                </div>
+                <div class="paper" @ref="paper">
+                    <canvas @ref="canvas"
+                            @onpointerdown="PointerDown"
+                            @onpointermove="PointerMove"
+                            @onpointerup="PointerUp"
+                            @onpointercancel="PointerUp"></canvas>
+                </div>
+            </div>
+        }
+    </div>
+</div>

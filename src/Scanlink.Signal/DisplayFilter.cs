@@ -1,0 +1,89 @@
+namespace Scanlink.Signal;
+
+/// <summary>Фильтры экрана. Пустая частота значит «выключен».</summary>
+public readonly record struct DisplayFilter(double? HighPassHz, double? LowPassHz, bool Notch50Hz)
+{
+    public static DisplayFilter Clinical { get; } = new(0.7, 35, true);
+}
+
+/// <summary>
+/// Фильтры показа ЭЭГ. Баттерворт второго порядка, проход вперёд и назад,
+/// чтобы кривая не уезжала по времени. Режектор — узкая вырезка 50 Гц.
+/// </summary>
+public static class DisplayFilterEngine
+{
+    /// <summary>
+    /// Сколько секунд до и после видимого окна стоит прочитать, чтобы переходный процесс
+    /// фильтра не попал на экран. Для ФВЧ 0,7 Гц это около четырёх секунд.
+    /// </summary>
+    public static double RecommendedPadSeconds(DisplayFilter filter)
+    {
+        var pad = 0.5;
+        if (filter.HighPassHz is double highPass && highPass > 0)
+            pad = Math.Max(pad, Math.Min(8, 3 / highPass));
+        return pad;
+    }
+
+    public static void Apply(double[] samples, double sampleRateHz, DisplayFilter filter)
+    {
+        if (samples.Length == 0 || sampleRateHz <= 0)
+            return;
+
+        var index = 0;
+        while (index < samples.Length)
+        {
+            while (index < samples.Length && double.IsNaN(samples[index]))
+                index++;
+
+            var start = index;
+            while (index < samples.Length && !double.IsNaN(samples[index]))
+                index++;
+
+            var length = index - start;
+            if (length < 8)
+                continue;
+
+            var segment = new double[length];
+            Array.Copy(samples, start, segment, 0, length);
+            FilterSegment(segment, sampleRateHz, filter);
+            Array.Copy(segment, 0, samples, start, length);
+        }
+    }
+
+    private static void FilterSegment(double[] samples, double sampleRateHz, DisplayFilter filter)
+    {
+        var nyquist = sampleRateHz * 0.45;
+        if (filter.HighPassHz is double highPass && highPass > 0 && highPass < nyquist)
+            ZeroPhase(samples, () => Biquad.HighPass(highPass, sampleRateHz));
+        if (filter.LowPassHz is double lowPass && lowPass > 0 && lowPass < nyquist)
+            ZeroPhase(samples, () => Biquad.LowPass(lowPass, sampleRateHz));
+        if (filter.Notch50Hz && 50 < nyquist)
+            ZeroPhase(samples, () => Biquad.Notch(50, sampleRateHz, quality: 30));
+    }
+
+    private static void ZeroPhase(double[] samples, Func<Biquad> create)
+    {
+        var pad = Math.Min(samples.Length - 1, Math.Max(64, samples.Length / 10));
+        if (pad < 1)
+            return;
+
+        var extended = new double[samples.Length + pad * 2];
+        for (var i = 0; i < pad; i++)
+            extended[pad - 1 - i] = 2 * samples[0] - samples[i + 1];
+        Array.Copy(samples, 0, extended, pad, samples.Length);
+        for (var i = 0; i < pad; i++)
+            extended[pad + samples.Length + i] = 2 * samples[^1] - samples[^(i + 2)];
+
+        Filter(extended, create());
+        Array.Reverse(extended);
+        Filter(extended, create());
+        Array.Reverse(extended);
+        Array.Copy(extended, pad, samples, 0, samples.Length);
+    }
+
+    private static void Filter(double[] samples, Biquad biquad)
+    {
+        for (var i = 0; i < samples.Length; i++)
+            samples[i] = biquad.Process(samples[i]);
+    }
+}

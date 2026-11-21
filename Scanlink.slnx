@@ -1,8 +1,11 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Scanlink.Edf/Scanlink.Edf.csproj" />
+    <Project Path="src/Scanlink.Signal/Scanlink.Signal.csproj" />
+    <Project Path="src/Scanlink.Web/Scanlink.Web.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Scanlink.Edf.Tests/Scanlink.Edf.Tests.csproj" />
+    <Project Path="tests/Scanlink.Signal.Tests/Scanlink.Signal.Tests.csproj" />
   </Folder>
 </Solution>
