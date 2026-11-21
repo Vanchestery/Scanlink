@@ -3,15 +3,18 @@
 <div class="app">
     <header>
         <div class="row">
-            <label class="button file">
+            <label class="button file no-print">
                 Открыть
                 <InputFile OnChange="OpenFile" accept=".edf,.bdf,.EDF,.BDF" disabled="@loading" />
             </label>
-            <button type="button" class="button ghost" @onclick="OpenExample" disabled="@loading">Пример</button>
+            <button type="button" class="button ghost no-print" @onclick="OpenExample" disabled="@loading">Пример</button>
             <div class="title">
                 <strong>@(fileName ?? "Лента ЭЭГ")</strong>
                 <span>@Summary</span>
             </div>
+            <button type="button" class="button ghost no-print @(rulerOn ? "on" : null)" @onclick="ToggleRuler" disabled="@NoWaves">Линейка</button>
+            <button type="button" class="button ghost no-print" @onclick="Print" disabled="@NoWaves">Печать</button>
+            <button type="button" class="button ghost no-print" @onclick="ToggleReport" disabled="@NoWaves">Отчет</button>
         </div>
         <div class="row controls">
             <label>
@@ -58,9 +61,7 @@
             </label>
             <span class="window">@WindowLabel</span>
         </div>
-        <input class="scrub" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
-               value="@viewStart.ToString(System.Globalization.CultureInfo.InvariantCulture)"
-               @oninput="Slide" disabled="@NoWaves" />
+        <p class="print-only">@PrintSummary</p>
         @if (notchSkipped)
         {
             <p class="hint">Режектор 50 Гц пропущен: для этой частоты дискретизации он попал бы на край спектра.</p>
@@ -69,40 +70,61 @@
         {
             <p class="error">@error</p>
         }
-        <p class="hint">Файл остаётся в браузере и никуда не отправляется. Тяните ленту мышью.</p>
+        @if (reportNote)
+        {
+            <p class="hint">Форма отчёта будет позже: ФИО, возраст и пол, шапка из профиля врача. Протокол со списками ждёт описание.</p>
+        }
+        <p class="hint no-print">Файл остаётся в браузере и никуда не отправляется. Тяните ленту мышью. Линейкой обведите комплекс.</p>
     </header>
 
-    <div class="stage">
-        @if (loading)
-        {
-            <p class="empty">Читаю файл…</p>
-        }
-        else if (recording is null)
-        {
-            <p class="empty">Откройте EDF или BDF с диска либо нажмите «Пример».</p>
-        }
-        else if (NoWaves)
-        {
-            <p class="empty">В файле нет каналов с кривой.</p>
-        }
-        else
-        {
-            <div class="sheet">
-                <div class="labels">
-                    <div class="ruler-gap"></div>
-                    @foreach (var signal in Waves)
-                    {
-                        <div class="label" title="@signal.Label">@signal.Label</div>
-                    }
+    <div class="workspace">
+        <div class="stage" @ref="stage">
+            @if (loading)
+            {
+                <p class="empty">Читаю файл…</p>
+            }
+            else if (recording is null)
+            {
+                <p class="empty">Откройте EDF или BDF с диска либо нажмите «Пример».</p>
+            }
+            else if (NoWaves)
+            {
+                <p class="empty">В файле нет каналов с кривой.</p>
+            }
+            else
+            {
+                <div class="sheet">
+                    <div class="labels">
+                        @foreach (var signal in Waves)
+                        {
+                            <div class="label" title="@signal.Label">@signal.Label</div>
+                        }
+                    </div>
+                    <div class="paper" @ref="paper">
+                        <canvas class="@(rulerOn ? "ruler" : null)" @ref="canvas"
+                                @onpointerdown="PointerDown"
+                                @onpointermove="PointerMove"
+                                @onpointerup="PointerUp"
+                                @onpointercancel="PointerUp"></canvas>
+                    </div>
                 </div>
-                <div class="paper" @ref="paper">
-                    <canvas @ref="canvas"
-                            @onpointerdown="PointerDown"
-                            @onpointermove="PointerMove"
-                            @onpointerup="PointerUp"
-                            @onpointercancel="PointerUp"></canvas>
-                </div>
+            }
+        </div>
+        @if (ShowPaper)
+        {
+            <div class="caliper" style="@CaliperStyle">
+                <span>@CaliperText</span>
+                <i></i>
             </div>
+            <footer class="timebar" @ref="timebar">
+                <div class="time-gap"></div>
+                <div class="time-paper">
+                    <canvas @ref="rulerCanvas"></canvas>
+                    <input class="scrub no-print" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
+                           value="@viewStart.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                           @oninput="Slide" />
+                </div>
+            </footer>
         }
     </div>
 </div>

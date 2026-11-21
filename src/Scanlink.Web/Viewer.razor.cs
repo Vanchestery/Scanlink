@@ -12,23 +12,27 @@ public partial class Viewer : ComponentBase
 {
     private const double PixelsPerMillimetre = 96d / 25.4d;
     private const double PitchPx = 42;
-    private const double RulerPx = 22;
     private const long MaxBytes = 256L * 1024 * 1024;
 
     private static readonly double[] Sensitivities = [1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200];
     private static readonly double[] Speeds = [5, 7.5, 15, 30, 60, 120];
     private static readonly double[] HighPassOptions = [0.16, 0.3, 0.5, 0.7, 1, 1.6, 2, 5, 10];
     private static readonly double[] LowPassOptions = [15, 30, 35, 40, 50, 70, 100];
+    private static readonly double[] CaliperChoices = [5, 10, 20, 50, 100, 200, 500, 1000];
 
     private readonly CultureInfo invariant = CultureInfo.InvariantCulture;
+    private readonly CultureInfo russian = CultureInfo.GetCultureInfo("ru-RU");
 
     [Inject]
     private IJSRuntime Js { get; set; } = default!;
 
     private IJSObjectReference? module;
     private DotNetObjectReference<Viewer>? resizeRef;
+    private ElementReference stage;
     private ElementReference paper;
     private ElementReference canvas;
+    private ElementReference timebar;
+    private ElementReference rulerCanvas;
     private string? watchedPaperId;
     private EdfRecording? recording;
     private MemoryStream? held;
@@ -38,6 +42,9 @@ public partial class Viewer : ComponentBase
     private bool redrawQueued;
     private bool drawing;
     private bool drawAgain;
+    private bool rulerOn;
+    private bool rulerDrag;
+    private bool reportNote;
     private int paperWidth = 800;
     private double viewStart;
     private double uvPerMm = 7;
@@ -47,8 +54,14 @@ public partial class Viewer : ComponentBase
     private bool notch = true;
     private double? panOriginX;
     private double panOriginStart;
+    private double? markStart;
+    private double? markEnd;
+    private int markChannel;
+    private string? markText;
 
     private bool NoWaves => recording is null || !Waves.Any();
+
+    private bool ShowPaper => !loading && !NoWaves;
 
     private bool notchSkipped =>
         notch && Waves.Any(signal => signal.SampleRateHz is double rate && 50 >= rate * 0.45);
@@ -61,6 +74,28 @@ public partial class Viewer : ComponentBase
 
     private double MaxStart =>
         recording is null ? 0 : Math.Max(0, recording.RecordedSpanSeconds - VisibleSeconds);
+
+    private double CaliperUv
+    {
+        get
+        {
+            var target = 48d / PixelsPerMillimetre * uvPerMm;
+            var best = CaliperChoices[0];
+            foreach (var choice in CaliperChoices)
+            {
+                if (Math.Abs(Math.Log(choice) - Math.Log(target)) < Math.Abs(Math.Log(best) - Math.Log(target)))
+                    best = choice;
+            }
+
+            return best;
+        }
+    }
+
+    private double CaliperPx => CaliperUv / uvPerMm * PixelsPerMillimetre;
+
+    private string CaliperStyle => $"height:{CaliperPx.ToString("0.0", invariant)}px";
+
+    private string CaliperText => CaliperUv.ToString("0", invariant) + " мкВ";
 
     private string Summary
     {
@@ -78,6 +113,17 @@ public partial class Viewer : ComponentBase
         recording is null
             ? ""
             : $"{FormatClock(viewStart)} – {FormatClock(viewStart + VisibleSeconds)} / {FormatClock(recording.RecordedSpanSeconds)}";
+
+    private string PrintSummary
+    {
+        get
+        {
+            var high = highPass is null ? "выкл" : highPass.Value.ToString("0.##", russian) + " Гц";
+            var low = lowPass is null ? "выкл" : lowPass.Value.ToString("0.##", russian) + " Гц";
+            var notchText = notch ? "50 Гц" : "выкл";
+            return $"{fileName} · {WindowLabel} · {uvPerMm.ToString("0.##", russian)} мкВ/мм · {mmPerSec.ToString("0.##", russian)} мм/с · ФВЧ {high} · ФНЧ {low} · режектор {notchText}";
+        }
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -204,10 +250,40 @@ public partial class Viewer : ComponentBase
         await DrawCore();
     }
 
+    private async Task ToggleRuler()
+    {
+        rulerOn = !rulerOn;
+        if (rulerOn)
+            return;
+        ClearMark();
+        await DrawCore();
+    }
+
+    private void ToggleReport() => reportNote = !reportNote;
+
+    private async Task Print()
+    {
+        if (module is null)
+            return;
+        await module.InvokeVoidAsync("printPage");
+    }
+
     private async Task PointerDown(PointerEventArgs args)
     {
         if (recording is null || module is null)
             return;
+        if (rulerOn)
+        {
+            rulerDrag = true;
+            markChannel = ChannelAt(args.OffsetY);
+            markStart = TimeAt(args.OffsetX);
+            markEnd = markStart;
+            markText = null;
+            await module.InvokeVoidAsync("capture", canvas, args.PointerId);
+            await DrawCore();
+            return;
+        }
+
         panOriginX = args.ClientX;
         panOriginStart = viewStart;
         await module.InvokeVoidAsync("capture", canvas, args.PointerId);
@@ -215,6 +291,14 @@ public partial class Viewer : ComponentBase
 
     private async Task PointerMove(PointerEventArgs args)
     {
+        if (rulerDrag)
+        {
+            markEnd = TimeAt(args.OffsetX);
+            markText = Math.Abs(markEnd.Value - markStart!.Value).ToString("0.00", russian) + " с";
+            await DrawCore();
+            return;
+        }
+
         if (panOriginX is null)
             return;
         var secondsPerPixel = 1 / (PixelsPerMillimetre * mmPerSec);
@@ -222,9 +306,66 @@ public partial class Viewer : ComponentBase
         await DrawCore();
     }
 
-    private void PointerUp(PointerEventArgs _)
+    private async Task PointerUp(PointerEventArgs args)
     {
+        if (rulerDrag)
+        {
+            rulerDrag = false;
+            markEnd = TimeAt(args.OffsetX);
+            await FinishMark();
+            return;
+        }
+
         panOriginX = null;
+    }
+
+    private async Task FinishMark()
+    {
+        if (recording is null || markStart is null || markEnd is null)
+            return;
+
+        var start = Math.Min(markStart.Value, markEnd.Value);
+        var end = Math.Max(markStart.Value, markEnd.Value);
+        markStart = start;
+        markEnd = end;
+        if (end - start < 0.004)
+        {
+            ClearMark();
+            await DrawCore();
+            return;
+        }
+
+        var waves = Waves.ToArray();
+        if (markChannel < 0 || markChannel >= waves.Length)
+        {
+            ClearMark();
+            await DrawCore();
+            return;
+        }
+
+        var signal = waves[markChannel];
+        var rate = signal.SampleRateHz!.Value;
+        var filter = new DisplayFilter(highPass, lowPass, notch);
+        var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
+        var readStart = Math.Max(0, start - pad);
+        var readEnd = Math.Min(recording.RecordedSpanSeconds, end + pad);
+        double? peak = null;
+        if (readEnd - readStart >= 1e-6)
+        {
+            var window = recording.ReadPhysical(signal.Index, readStart, readEnd - readStart);
+            if (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.Notch50Hz)
+                DisplayFilterEngine.Apply(window.Samples, rate, filter);
+            var from = (int)Math.Round((start - readStart) * rate, MidpointRounding.AwayFromZero);
+            var count = (int)Math.Round((end - start) * rate, MidpointRounding.AwayFromZero);
+            from = Math.Clamp(from, 0, window.Samples.Length);
+            count = Math.Clamp(count, 0, window.Samples.Length - from);
+            peak = WaveMeasure.PeakToPeak(window.Samples.AsSpan(from, count));
+        }
+
+        markText = peak is null
+            ? (end - start).ToString("0.00", russian) + " с"
+            : (end - start).ToString("0.00", russian) + " с  " + peak.Value.ToString("0.00", russian) + " мкВ";
+        await DrawCore();
     }
 
     private async Task MeasureAndDraw()
@@ -309,16 +450,33 @@ public partial class Viewer : ComponentBase
             };
         }
 
-        await module.InvokeVoidAsync("draw", canvas, new DrawFrame
+        if (!string.IsNullOrEmpty(stage.Id) && !string.IsNullOrEmpty(timebar.Id))
+        {
+            var gutter = await module.InvokeAsync<int>("scrollbar", stage);
+            await module.InvokeVoidAsync("padRight", timebar, gutter);
+        }
+
+        var frame = new DrawFrame
         {
             UvPerMm = uvPerMm,
             PxPerMm = PixelsPerMillimetre,
             PitchPx = PitchPx,
-            RulerPx = RulerPx,
             StartSeconds = start,
             VisibleSeconds = visible,
             Channels = channels,
-        });
+            Mark = markStart is double markFrom && markEnd is double markTo
+                ? new MarkPayload
+                {
+                    StartSeconds = markFrom,
+                    EndSeconds = markTo,
+                    Channel = markChannel,
+                    Text = markText,
+                }
+                : null,
+        };
+        await module.InvokeVoidAsync("draw", canvas, frame);
+        if (!string.IsNullOrEmpty(rulerCanvas.Id))
+            await module.InvokeVoidAsync("drawRuler", rulerCanvas, frame);
     }
 
     private void Swap(EdfRecording opened, MemoryStream buffer, string name)
@@ -329,6 +487,32 @@ public partial class Viewer : ComponentBase
         held = buffer;
         fileName = name;
         viewStart = 0;
+        reportNote = false;
+        ClearMark();
+    }
+
+    private void ClearMark()
+    {
+        markStart = null;
+        markEnd = null;
+        markText = null;
+        markChannel = 0;
+        rulerDrag = false;
+    }
+
+    private int ChannelAt(double offsetY)
+    {
+        var count = Waves.Count();
+        if (count == 0)
+            return 0;
+        return Math.Clamp((int)Math.Floor(offsetY / PitchPx), 0, count - 1);
+    }
+
+    private double TimeAt(double offsetX)
+    {
+        if (paperWidth < 1)
+            return viewStart;
+        return viewStart + offsetX / paperWidth * VisibleSeconds;
     }
 
     private double Clamp(double seconds) => Math.Clamp(seconds, 0, MaxStart);
@@ -378,10 +562,18 @@ public partial class Viewer : ComponentBase
         public double UvPerMm { get; set; }
         public double PxPerMm { get; set; }
         public double PitchPx { get; set; }
-        public double RulerPx { get; set; }
         public double StartSeconds { get; set; }
         public double VisibleSeconds { get; set; }
         public ChannelPayload[] Channels { get; set; } = [];
+        public MarkPayload? Mark { get; set; }
+    }
+
+    private sealed class MarkPayload
+    {
+        public double StartSeconds { get; set; }
+        public double EndSeconds { get; set; }
+        public int Channel { get; set; }
+        public string? Text { get; set; }
     }
 
     private sealed class ChannelPayload
