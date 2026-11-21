@@ -16,7 +16,7 @@
             <button type="button" class="button ghost no-print" @onclick="Print" disabled="@NoWaves">Печать</button>
             <button type="button" class="button ghost no-print" @onclick="ToggleReport" disabled="@NoWaves">Отчет</button>
         </div>
-        <div class="row controls">
+        <div class="row controls no-print">
             <label>
                 мкВ/мм
                 <select value="@uvPerMm.ToString(System.Globalization.CultureInfo.InvariantCulture)" @onchange="OnUv" disabled="@NoWaves">
@@ -97,7 +97,7 @@
                     <div class="labels">
                         @foreach (var signal in Waves)
                         {
-                            <div class="label" title="@signal.Label">@signal.Label</div>
+                            <div class="label" style="@LabelStyle" title="@signal.Label">@signal.Label</div>
                         }
                     </div>
                     <div class="paper" @ref="paper">
@@ -110,6 +110,7 @@
                 </div>
             }
         </div>
+        <div class="busy" aria-hidden="true"><i></i></div>
         @if (ShowPaper)
         {
             <div class="caliper" style="@CaliperStyle">

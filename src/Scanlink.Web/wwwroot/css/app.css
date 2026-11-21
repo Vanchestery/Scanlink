@@ -121,7 +121,7 @@ select {
 .stage {
     flex: 1;
     min-height: 0;
-    overflow: auto;
+    overflow: hidden;
     background: #f3edd6;
 }
 
@@ -137,7 +137,7 @@ select {
 .sheet {
     display: flex;
     align-items: flex-start;
-    min-height: 100%;
+    height: 100%;
 }
 
 .labels {
@@ -151,7 +151,6 @@ select {
 }
 
 .label {
-    height: 42px;
     box-sizing: border-box;
     padding: 0 8px;
     display: flex;
@@ -227,6 +226,38 @@ canvas.ruler {
     box-sizing: border-box;
 }
 
+.busy {
+    display: none;
+    position: absolute;
+    inset: 0 0 52px 92px;
+    z-index: 4;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+
+.busy.on {
+    display: flex;
+}
+
+.busy i {
+    width: 28px;
+    height: 28px;
+    border: 3px solid rgba(30, 58, 138, 0.25);
+    border-top-color: #1e3a8a;
+    border-radius: 50%;
+    opacity: 0;
+    animation: appear 0s linear 160ms forwards, spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes appear {
+    to { opacity: 1; }
+}
+
 @media print {
     @page {
         size: A4 landscape;
@@ -243,14 +274,14 @@ canvas.ruler {
     }
 
     .app, .workspace, .stage {
-        height: auto;
-        overflow: visible;
+        height: auto !important;
+        overflow: hidden !important;
         display: block;
     }
 
-    canvas {
-        width: 100% !important;
-        height: auto !important;
+    .sheet, .timebar, .paper, canvas {
+        break-inside: avoid;
+        page-break-inside: avoid;
     }
 }
 

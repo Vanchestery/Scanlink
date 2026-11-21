@@ -15,6 +15,10 @@ export function width(element) {
     return Math.floor(element.clientWidth);
 }
 
+export function height(element) {
+    return Math.floor(element.clientHeight);
+}
+
 export function scrollbar(element) {
     return Math.max(0, element.offsetWidth - element.clientWidth);
 }
@@ -27,11 +31,74 @@ export function capture(element, pointerId) {
     element.setPointerCapture(pointerId);
 }
 
+let cachedCanvas = null;
+let cachedFrame = null;
+
+export function busy(on) {
+    document.querySelector(".busy")?.classList.toggle("on", !!on);
+}
+
 export function printPage() {
+    const canvas = document.querySelector(".paper canvas");
+    const ruler = document.querySelector(".time-paper canvas");
+    const labels = [...document.querySelectorAll(".sheet .label")];
+    if (!canvas) {
+        window.print();
+        return;
+    }
+
+    const maxHeight = 540;
+    const count = Math.max(1, labels.length);
+    const pitch = Math.max(1, Math.floor(maxHeight / count));
+    const saved = labels.map((label) => ({ height: label.style.height, fontSize: label.style.fontSize }));
+    const previousWidth = canvas.style.width;
+    const previousHeight = canvas.style.height;
+    const previousRulerWidth = ruler ? ruler.style.width : "";
+    labels.forEach((label) => {
+        label.style.height = pitch + "px";
+        label.style.fontSize = (pitch >= 16 ? 12 : 9) + "px";
+    });
+    const ratio = canvas.width / Math.max(1, canvas.height);
+    const fittedHeight = pitch * count;
+    canvas.style.height = fittedHeight + "px";
+    const fittedWidth = Math.min(980, Math.round(fittedHeight * ratio));
+    canvas.style.width = fittedWidth + "px";
+    if (ruler) {
+        ruler.style.width = fittedWidth + "px";
+    }
+
+    const restore = () => {
+        canvas.style.width = previousWidth;
+        canvas.style.height = previousHeight;
+        if (ruler) {
+            ruler.style.width = previousRulerWidth;
+        }
+        labels.forEach((label, index) => {
+            label.style.height = saved[index].height;
+            label.style.fontSize = saved[index].fontSize;
+        });
+        window.removeEventListener("afterprint", restore);
+    };
+    window.addEventListener("afterprint", restore);
     window.print();
 }
 
+export function moveMark(mark) {
+    if (!cachedCanvas || !cachedFrame) {
+        return;
+    }
+
+    cachedFrame.mark = mark;
+    paint(cachedCanvas, cachedFrame);
+}
+
 export function draw(canvas, frame) {
+    cachedCanvas = canvas;
+    cachedFrame = frame;
+    paint(canvas, frame);
+}
+
+function paint(canvas, frame) {
     const dpr = window.devicePixelRatio || 1;
     const width = Math.max(1, canvas.parentElement.clientWidth);
     const pitch = frame.pitchPx;
@@ -114,7 +181,8 @@ export function draw(canvas, frame) {
     ctx.strokeStyle = "#9a3412";
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
-    ctx.strokeRect(left + 0.5, top + 2.5, box, pitch - 4);
+    const inset = pitch > 8 ? 2 : 0;
+    ctx.strokeRect(left + 0.5, top + inset + 0.5, box, Math.max(1, pitch - inset * 2));
     ctx.setLineDash([]);
     if (mark.text) {
         ctx.font = "12px Segoe UI, sans-serif";
