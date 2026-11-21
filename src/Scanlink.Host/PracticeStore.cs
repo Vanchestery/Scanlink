@@ -1,0 +1,283 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Scanlink.Host;
+
+public enum InviteFault
+{
+    None,
+    Invalid,
+    Taken,
+    Short,
+    Shape,
+    Name,
+}
+
+public sealed record InviteAcceptance(InviteFault Fault, string? Login);
+
+/// <summary>
+/// Приглашённые врачи и одноразовые ссылки. Пароль на диск пишется только как хеш.
+/// Файл лежит вне репозитория.
+/// </summary>
+public sealed class PracticeStore
+{
+    public const int InviteDays = 7;
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    private readonly string path;
+    private readonly int iterations;
+    private readonly object gate = new();
+    private readonly byte[] dummySalt = RandomNumberGenerator.GetBytes(16);
+    private State state;
+
+    private PracticeStore(string path, int iterations, State state)
+    {
+        this.path = path;
+        this.iterations = iterations;
+        this.state = state;
+    }
+
+    public static string DefaultPath()
+    {
+        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(root, "Scanlink", "practice.json");
+    }
+
+    public static PracticeStore Open(string path, int iterations = 100_000)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+        return new PracticeStore(path, iterations, Load(path));
+    }
+
+    public DoorAccount? Match(string login, string password)
+    {
+        lock (gate)
+        {
+            var found = Find(login);
+            if (found is null)
+            {
+                _ = HashPassword(password, dummySalt, iterations);
+                return null;
+            }
+
+            var ok = PasswordMatches(password, found.Salt, found.Hash, found.Iterations);
+            return ok ? new DoorAccount(found.Login, "", found.Role, found.Name) : null;
+        }
+    }
+
+    public string CreateInvite(DateTimeOffset now)
+    {
+        var token = ToBase64Url(RandomNumberGenerator.GetBytes(32));
+        lock (gate)
+        {
+            state.Invites.Add(new Invite
+            {
+                Hash = TokenHash(token),
+                Expires = now.AddDays(InviteDays),
+                Used = false,
+            });
+            Save(now);
+        }
+
+        return token;
+    }
+
+    public InviteAcceptance Accept(string token, string login, string password, DateTimeOffset now, bool seedOwnsLogin)
+    {
+        var clean = login.Trim();
+        if (!LoginOk(clean))
+            return new InviteAcceptance(InviteFault.Shape, null);
+        if (password.Length < 8 || password.Length > 128)
+            return new InviteAcceptance(InviteFault.Short, null);
+
+        lock (gate)
+        {
+            var invite = FindInvite(token);
+            if (invite is null || invite.Used || invite.Expires <= now)
+                return new InviteAcceptance(InviteFault.Invalid, null);
+            if (seedOwnsLogin || Find(clean) is not null)
+                return new InviteAcceptance(InviteFault.Taken, null);
+
+            var salt = RandomNumberGenerator.GetBytes(16);
+            state.Readers.Add(new Reader
+            {
+                Login = clean,
+                Salt = Convert.ToBase64String(salt),
+                Hash = Convert.ToBase64String(HashPassword(password, salt, iterations)),
+                Iterations = iterations,
+                Role = DoorRole.Reader,
+            });
+            invite.Used = true;
+            Save(now);
+            return new InviteAcceptance(InviteFault.None, clean);
+        }
+    }
+
+    public InviteAcceptance RegisterClient(string name, string login, string password, DateTimeOffset now, bool seedOwnsLogin)
+    {
+        var cleanName = name.Trim();
+        var clean = login.Trim();
+        if (!NameOk(cleanName))
+            return new InviteAcceptance(InviteFault.Name, null);
+        if (!LoginOk(clean))
+            return new InviteAcceptance(InviteFault.Shape, null);
+        if (password.Length < 8 || password.Length > 128)
+            return new InviteAcceptance(InviteFault.Short, null);
+
+        lock (gate)
+        {
+            if (seedOwnsLogin || Find(clean) is not null)
+                return new InviteAcceptance(InviteFault.Taken, null);
+
+            var salt = RandomNumberGenerator.GetBytes(16);
+            state.Readers.Add(new Reader
+            {
+                Login = clean,
+                Name = cleanName,
+                Salt = Convert.ToBase64String(salt),
+                Hash = Convert.ToBase64String(HashPassword(password, salt, iterations)),
+                Iterations = iterations,
+                Role = DoorRole.Client,
+            });
+            Save(now);
+            return new InviteAcceptance(InviteFault.None, clean);
+        }
+    }
+
+    private Reader? Find(string login)
+    {
+        foreach (var reader in state.Readers)
+        {
+            if (reader.Login.Equals(login, StringComparison.Ordinal))
+                return reader;
+        }
+
+        return null;
+    }
+
+    private Invite? FindInvite(string token)
+    {
+        var presented = Encoding.ASCII.GetBytes(TokenHash(token));
+        Invite? found = null;
+        foreach (var invite in state.Invites)
+        {
+            var stored = Encoding.ASCII.GetBytes(invite.Hash);
+            if (stored.Length == presented.Length && CryptographicOperations.FixedTimeEquals(stored, presented))
+                found = invite;
+        }
+
+        return found;
+    }
+
+    private void Save(DateTimeOffset now)
+    {
+        state.Invites.RemoveAll(invite => invite.Used || invite.Expires <= now);
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+        var temp = path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(state, Json));
+        File.Move(temp, path, overwrite: true);
+    }
+
+    private static State Load(string path)
+    {
+        if (!File.Exists(path))
+            return new State();
+        try
+        {
+            return JsonSerializer.Deserialize<State>(File.ReadAllText(path), Json) ?? new State();
+        }
+        catch (JsonException)
+        {
+            File.Move(path, path + ".bad", overwrite: true);
+            return new State();
+        }
+    }
+
+    private static bool NameOk(string name)
+    {
+        if (name.Length is < 1 or > 80)
+            return false;
+        foreach (var letter in name)
+        {
+            if (char.IsLetterOrDigit(letter) || letter is ' ' or '-' or '.')
+                continue;
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool LoginOk(string login)
+    {
+        if (login.Length < 3 || login.Length > 32)
+            return false;
+        foreach (var letter in login)
+        {
+            if (char.IsLetterOrDigit(letter) || letter is '.' or '_' or '-')
+                continue;
+            return false;
+        }
+
+        return true;
+    }
+
+    private static byte[] HashPassword(string password, byte[] salt, int rounds) =>
+        Rfc2898DeriveBytes.Pbkdf2(password, salt, rounds, HashAlgorithmName.SHA256, 32);
+
+    private static bool PasswordMatches(string password, string salt, string hash, int rounds)
+    {
+        byte[] saltBytes;
+        byte[] expected;
+        try
+        {
+            saltBytes = Convert.FromBase64String(salt);
+            expected = Convert.FromBase64String(hash);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        var actual = HashPassword(password, saltBytes, rounds);
+        return CryptographicOperations.FixedTimeEquals(actual, expected);
+    }
+
+    private static string TokenHash(string token) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+
+    private static string ToBase64Url(byte[] bytes) =>
+        Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private sealed class State
+    {
+        public List<Reader> Readers { get; set; } = [];
+        public List<Invite> Invites { get; set; } = [];
+    }
+
+    private sealed class Reader
+    {
+        public string Login { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Hash { get; set; } = "";
+        public string Salt { get; set; } = "";
+        public int Iterations { get; set; }
+        public DoorRole Role { get; set; } = DoorRole.Reader;
+    }
+
+    private sealed class Invite
+    {
+        public string Hash { get; set; } = "";
+        public DateTimeOffset Expires { get; set; }
+        public bool Used { get; set; }
+    }
+}

@@ -1,0 +1,62 @@
+@inject DoorClient Door
+@inject NavigationManager Navigation
+
+<div class="door">
+    <form class="door-card" @onsubmit="Submit" @onsubmit:preventDefault>
+        <h1>Приглашение</h1>
+        <p>Задайте свой логин и пароль. Этой ссылкой можно войти один раз.</p>
+        <label>
+            Логин
+            <input @bind="login" autocomplete="username" disabled="@busy" />
+        </label>
+        <label>
+            Пароль
+            <input type="password" @bind="password" autocomplete="new-password" disabled="@busy" />
+        </label>
+        <label>
+            Пароль ещё раз
+            <input type="password" @bind="again" autocomplete="new-password" disabled="@busy" />
+        </label>
+        @if (message is not null)
+        {
+            <p class="error">@message</p>
+        }
+        <button class="button" type="submit" disabled="@busy">Создать вход</button>
+    </form>
+</div>
+
+@code {
+    [Parameter]
+    public string Token { get; set; } = "";
+
+    private string login = "";
+    private string password = "";
+    private string again = "";
+    private string? message;
+    private bool busy;
+
+    private async Task Submit()
+    {
+        if (!string.Equals(password, again, StringComparison.Ordinal))
+        {
+            message = "Пароли не совпали.";
+            return;
+        }
+
+        busy = true;
+        message = null;
+        var outcome = await Door.AcceptInvite(Token, login, password);
+        busy = false;
+        message = outcome switch
+        {
+            InviteOutcome.Created => null,
+            InviteOutcome.Taken => "Такой логин уже есть.",
+            InviteOutcome.Short => "Пароль не короче 8 знаков.",
+            InviteOutcome.Shape => "Логин от 3 до 32 знаков: буквы, цифры, точка, дефис.",
+            InviteOutcome.Offline => "Нет связи с дверью.",
+            _ => "Эта ссылка уже использована или устарела.",
+        };
+        if (outcome == InviteOutcome.Created)
+            Navigation.NavigateTo("/", forceLoad: true);
+    }
+}

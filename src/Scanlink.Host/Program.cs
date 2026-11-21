@@ -1,0 +1,234 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Components.WebAssembly.Server;
+using Microsoft.AspNetCore.Http.Features;
+using Scanlink.Host;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = StudyStore.MaxBytes;
+});
+builder.Services.Configure<FormOptions>(options =>
+{
+    options.MultipartBodyLengthLimit = StudyStore.MaxBytes;
+});
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "scanlink.auth";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Strict;
+        options.SlidingExpiration = true;
+        options.ExpireTimeSpan = TimeSpan.FromDays(14);
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+        options.Events.OnRedirectToAccessDenied = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        };
+    });
+builder.Services.AddAuthorization();
+builder.Services.AddSingleton(CreateDoor);
+
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseBlazorFrameworkFiles();
+app.UseStaticFiles();
+
+app.MapGet("/api/session", (ClaimsPrincipal user) =>
+{
+    if (user.Identity?.IsAuthenticated != true)
+        return Results.Unauthorized();
+    return Results.Ok(new
+    {
+        login = user.Identity.Name,
+        role = user.FindFirstValue(ClaimTypes.Role),
+        name = user.FindFirstValue(ClaimTypes.GivenName) ?? "",
+    });
+});
+
+app.MapPost("/api/login", async (LoginBody body, PracticeDoor door, HttpContext http) =>
+{
+    if (!door.IsConfigured)
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+    var account = door.Authenticate(body.Login ?? "", body.Password ?? "");
+    if (account is null)
+        return Results.Unauthorized();
+
+    await SignIn(http, account);
+    return Results.NoContent();
+});
+
+app.MapPost("/api/logout", async (HttpContext http) =>
+{
+    await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+    return Results.NoContent();
+});
+
+app.MapPost("/api/invites", (ClaimsPrincipal user, PracticeDoor door, HttpContext http) =>
+{
+    if (user.Identity?.IsAuthenticated != true)
+        return Results.Unauthorized();
+    if (user.FindFirstValue(ClaimTypes.Role) != DoorAccounts.RoleName(DoorRole.Doctor))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+    var token = door.CreateInvite(DateTimeOffset.UtcNow);
+    var url = $"{http.Request.Scheme}://{http.Request.Host}/invite/{token}";
+    return Results.Ok(new { url });
+});
+
+app.MapPost("/api/invites/{token}/accept", async (string token, LoginBody body, PracticeDoor door, HttpContext http) =>
+{
+    if (!door.IsConfigured)
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+    var acceptance = door.AcceptInvite(token, body.Login ?? "", body.Password ?? "", DateTimeOffset.UtcNow);
+    switch (acceptance.Fault)
+    {
+        case InviteFault.Invalid:
+            return Results.Json(new { error = "invalid" }, statusCode: StatusCodes.Status404NotFound);
+        case InviteFault.Taken:
+            return Results.Json(new { error = "taken" }, statusCode: StatusCodes.Status409Conflict);
+        case InviteFault.Short:
+            return Results.Json(new { error = "short" }, statusCode: StatusCodes.Status400BadRequest);
+        case InviteFault.Shape:
+            return Results.Json(new { error = "shape" }, statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    await SignIn(http, new DoorAccount(acceptance.Login!, "", DoorRole.Reader));
+    return Results.NoContent();
+});
+
+app.MapPost("/api/register", async (RegisterBody body, PracticeDoor door, HttpContext http) =>
+{
+    if (!door.IsConfigured)
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+    var acceptance = door.RegisterClient(body.Name ?? "", body.Login ?? "", body.Password ?? "", DateTimeOffset.UtcNow);
+    if (acceptance.Fault != InviteFault.None)
+        return AsFault(acceptance.Fault);
+
+    await SignIn(http, new DoorAccount(acceptance.Login!, "", DoorRole.Client, (body.Name ?? "").Trim()));
+    return Results.NoContent();
+});
+
+app.MapGet("/api/studies", (ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) is not DoorRole.Doctor and not DoorRole.Client)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    return Results.Ok(door.Studies(user.Identity!.Name!, RoleOf(user)!.Value));
+});
+
+app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door) =>
+{
+    if (RoleOf(http.User) != DoorRole.Client)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+    var form = await http.Request.ReadFormAsync();
+    var file = form.Files.GetFile("file");
+    if (file is null)
+        return Results.Json(new { error = "empty" }, statusCode: StatusCodes.Status400BadRequest);
+
+    await using var stream = file.OpenReadStream();
+    var result = door.SubmitStudy(
+        http.User.Identity!.Name!,
+        http.User.FindFirstValue(ClaimTypes.GivenName) ?? "",
+        file.FileName,
+        stream,
+        form["note"].ToString(),
+        DateTimeOffset.UtcNow);
+    if (result.Fault != StudyFault.None)
+        return AsStudyFault(result.Fault);
+    return Results.Ok(result.Card);
+}).DisableAntiforgery();
+
+app.MapGet("/api/studies/{id}/file", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    var role = RoleOf(user);
+    if (role is not DoorRole.Doctor and not DoorRole.Client)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var opened = door.OpenStudy(id, user.Identity!.Name!, role.Value);
+    if (opened is null)
+        return Results.NotFound();
+    return Results.File(opened.Value.Stream, "application/octet-stream", opened.Value.FileName);
+});
+
+app.MapPost("/api/studies/{id}/conclusion", (string id, ConclusionBody body, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var fault = door.Conclude(id, body.Text ?? "", DateTimeOffset.UtcNow);
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+});
+
+app.MapFallbackToFile("index.html");
+app.Run();
+
+static PracticeDoor CreateDoor(IServiceProvider _)
+{
+    var seeds = DoorAccounts.FromEnvironment(DoorAccounts.ReadVariable);
+    var path = DoorAccounts.ReadVariable("SCANLINK_PRACTICE_FILE");
+    if (string.IsNullOrWhiteSpace(path))
+        path = PracticeStore.DefaultPath();
+    path = path.Trim();
+    var directory = Path.GetDirectoryName(path);
+    if (string.IsNullOrEmpty(directory))
+        directory = Path.GetDirectoryName(PracticeStore.DefaultPath())!;
+    return new PracticeDoor(seeds, PracticeStore.Open(path), StudyStore.Open(Path.Combine(directory, "studies")));
+}
+
+static DoorRole? RoleOf(ClaimsPrincipal user)
+{
+    if (user.Identity?.IsAuthenticated != true)
+        return null;
+    return DoorAccounts.ParseRole(user.FindFirstValue(ClaimTypes.Role));
+}
+
+static IResult AsFault(InviteFault fault) => fault switch
+{
+    InviteFault.Taken => Results.Json(new { error = "taken" }, statusCode: StatusCodes.Status409Conflict),
+    InviteFault.Short => Results.Json(new { error = "short" }, statusCode: StatusCodes.Status400BadRequest),
+    InviteFault.Name => Results.Json(new { error = "name" }, statusCode: StatusCodes.Status400BadRequest),
+    InviteFault.Shape => Results.Json(new { error = "shape" }, statusCode: StatusCodes.Status400BadRequest),
+    _ => Results.Json(new { error = "invalid" }, statusCode: StatusCodes.Status404NotFound),
+};
+
+static IResult AsStudyFault(StudyFault fault) => fault switch
+{
+    StudyFault.Type => Results.Json(new { error = "type" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Size => Results.Json(new { error = "size" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Empty => Results.Json(new { error = "empty" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Note => Results.Json(new { error = "note" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Text => Results.Json(new { error = "text" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Closed => Results.Json(new { error = "closed" }, statusCode: StatusCodes.Status409Conflict),
+    _ => Results.NotFound(),
+};
+
+static async Task SignIn(HttpContext http, DoorAccount account)
+{
+    var claims = new List<Claim>
+    {
+        new(ClaimTypes.Name, account.Login),
+        new(ClaimTypes.Role, DoorAccounts.RoleName(account.Role)),
+    };
+    if (!string.IsNullOrEmpty(account.Name))
+        claims.Add(new Claim(ClaimTypes.GivenName, account.Name));
+    var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
+    await http.SignInAsync(
+        CookieAuthenticationDefaults.AuthenticationScheme,
+        new ClaimsPrincipal(identity));
+}
+
+internal sealed record LoginBody(string? Login, string? Password);
+
+internal sealed record RegisterBody(string? Name, string? Login, string? Password);
+
+internal sealed record ConclusionBody(string? Text);

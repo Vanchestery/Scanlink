@@ -15,7 +15,33 @@
             <button type="button" class="button ghost no-print @(rulerOn ? "on" : null)" @onclick="ToggleRuler" disabled="@NoWaves">Линейка</button>
             <button type="button" class="button ghost no-print" @onclick="Print" disabled="@NoWaves">Печать</button>
             <button type="button" class="button ghost no-print" @onclick="OpenReport" disabled="@NoWaves">Отчет</button>
+            @if (OfferCabinet)
+            {
+                <button type="button" class="button ghost no-print" @onclick="OnCabinet">Кабинет</button>
+            }
+            <button type="button" class="button ghost no-print" @onclick="SignOut">Выйти</button>
         </div>
+        @if (StudyId is not null)
+        {
+            <div class="study-box no-print">
+                <label>
+                    Заключение
+                    <textarea rows="3" @bind="conclusion" disabled="@(conclusionSent || loading)"></textarea>
+                </label>
+                @if (conclusionSent)
+                {
+                    <p>Заключение отправлено клиенту.</p>
+                }
+                else
+                {
+                    <button class="button" type="button" @onclick="SendConclusion" disabled="@loading">Отправить клиенту</button>
+                }
+                @if (conclusionMessage is not null)
+                {
+                    <p class="error">@conclusionMessage</p>
+                }
+            </div>
+        }
         <div class="row controls no-print">
             <label>
                 мкВ/мм
@@ -59,6 +85,14 @@
                 <input type="checkbox" checked="@notch" @onchange="OnNotch" disabled="@NoWaves" />
                 режектор 50 Гц
             </label>
+            <label>
+                Монтаж
+                <select value="@montage" @onchange="OnMontage" disabled="@NoWaves">
+                    <option value="@Scanlink.Signal.Montage.Monopolar">Монополярное</option>
+                    <option value="@Scanlink.Signal.Montage.Longitudinal">Биполярное продольное 1</option>
+                    <option value="@Scanlink.Signal.Montage.Transverse">Биполярное поперечное 1</option>
+                </select>
+            </label>
             <details class="channel-menu no-print" disabled="@NoWaves">
                 <summary>Видимость каналов</summary>
                 <div class="channel-panel">
@@ -66,11 +100,11 @@
                         <input type="checkbox" checked="@AllShown" @onchange="ToggleAllChannels" disabled="@NoWaves" />
                         Все каналы
                     </label>
-                    @foreach (var signal in Waves)
+                    @foreach (var lead in Leads)
                     {
                         <label>
-                            <input type="checkbox" checked="@IsShown(signal)" @onchange="(e) => ToggleChannel(signal, e)" disabled="@NoWaves" />
-                            @signal.Label
+                            <input type="checkbox" checked="@IsShown(lead)" @onchange="(e) => ToggleChannel(lead, e)" disabled="@NoWaves" />
+                            @lead.Label
                         </label>
                     }
                 </div>
@@ -78,6 +112,10 @@
             <span class="window">@WindowLabel</span>
         </div>
         <p class="print-only">@PrintSummary</p>
+        @if (!string.IsNullOrEmpty(MontageNote))
+        {
+            <p class="hint">@MontageNote</p>
+        }
         @if (notchSkipped)
         {
             <p class="hint">Режектор 50 Гц пропущен: для этой частоты дискретизации он попал бы на край спектра.</p>
@@ -86,7 +124,7 @@
         {
             <p class="error">@error</p>
         }
-        <p class="hint no-print">Файл остаётся в браузере и никуда не отправляется. Тяните ленту мышью. Линейкой обведите комплекс.</p>
+        <p class="hint no-print">@(StudyId is null ? "Файл остаётся в браузере и никуда не отправляется. Тяните ленту мышью. Линейкой обведите комплекс." : "Это файл из запроса. Заключение уйдёт клиенту, протокол с кнопки «Отчет» останется на этом экране.")</p>
     </header>
 
     <div class="workspace">
@@ -103,6 +141,10 @@
             {
                 <p class="empty">В файле нет каналов с кривой.</p>
             }
+            else if (!Leads.Any())
+            {
+                <p class="empty">В этом файле нет пар выбранной схемы. Верните монополяр.</p>
+            }
             else if (!Shown.Any())
             {
                 <p class="empty">Все каналы скрыты. Верните их в списке «Видимость каналов».</p>
@@ -111,9 +153,9 @@
             {
                 <div class="sheet">
                     <div class="labels">
-                        @foreach (var signal in Shown)
+                        @foreach (var lead in Shown)
                         {
-                            <div class="label" style="@LabelStyle" title="@signal.Label">@signal.Label</div>
+                            <div class="label" style="@LabelStyle" title="@lead.Label">@lead.Label</div>
                         }
                     </div>
                     <div class="paper" @ref="paper">

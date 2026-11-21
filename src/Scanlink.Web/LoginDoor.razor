@@ -1,0 +1,19 @@
+<div class="door">
+    <form class="door-card" @onsubmit="Submit" @onsubmit:preventDefault>
+        <h1>Вход</h1>
+        <label>
+            Логин
+            <input @bind="login" autocomplete="username" disabled="@busy" />
+        </label>
+        <label>
+            Пароль
+            <input type="password" @bind="password" autocomplete="current-password" disabled="@busy" />
+        </label>
+        @if (message is not null)
+        {
+            <p class="error">@message</p>
+        }
+        <button class="button" type="submit" disabled="@busy">Войти</button>
+        <button class="button ghost" type="button" @onclick="OnRegister" disabled="@busy">Регистрация клиента</button>
+    </form>
+</div>

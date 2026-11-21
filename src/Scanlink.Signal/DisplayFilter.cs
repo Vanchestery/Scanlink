@@ -3,7 +3,7 @@ namespace Scanlink.Signal;
 /// <summary>Фильтры экрана. Пустая частота значит «выключен».</summary>
 public readonly record struct DisplayFilter(double? HighPassHz, double? LowPassHz, bool Notch50Hz)
 {
-    public static DisplayFilter Clinical { get; } = new(0.7, 35, true);
+    public static DisplayFilter Clinical { get; } = new(0.7, 60, true);
 }
 
 /// <summary>

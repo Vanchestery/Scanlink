@@ -1,0 +1,101 @@
+namespace Scanlink.Host.Tests;
+
+public class StudyStoreTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 11, 22, 1, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void A_client_request_is_visible_to_the_doctor_and_not_to_another_client()
+    {
+        using var door = Open();
+        var created = door.Register("Лена", "lena", "password-client-9");
+        using var file = new MemoryStream("edf-bytes"u8.ToArray());
+        var study = door.Submit("lena", "Лена", "night.edf", file, "посмотрите ночную запись");
+
+        var doctor = door.List("yan", DoorRole.Doctor);
+        var owner = door.List("lena", DoorRole.Client);
+        var other = door.List("mira", DoorRole.Client);
+        var opened = door.Read(study.Card!.Id, "yan", DoorRole.Doctor);
+        var denied = door.Read(study.Card.Id, "mira", DoorRole.Client);
+
+        Assert.Equal(InviteFault.None, created.Fault);
+        Assert.Equal(DoorRole.Client, door.Authenticate("lena", "password-client-9")?.Role);
+        Assert.Equal("Лена", door.Authenticate("lena", "password-client-9")?.Name);
+        Assert.Equal(StudyFault.None, study.Fault);
+        Assert.Equal("Лена", doctor[0].ClientName);
+        Assert.Equal("night.edf", owner[0].FileName);
+        Assert.Empty(other);
+        Assert.Equal("edf-bytes", System.Text.Encoding.UTF8.GetString(ReadAll(opened!.Value.Stream)));
+        Assert.Null(denied);
+        Assert.DoesNotContain("password-client-9", File.ReadAllText(door.AccountsPath));
+    }
+
+    [Fact]
+    public void Conclusion_is_sent_once_and_a_foreign_file_is_refused()
+    {
+        using var door = Open();
+        using var file = new MemoryStream("edf-bytes"u8.ToArray());
+        var study = door.Submit("lena", "Лена", @"C:\secret\night.EDF", file, "");
+        var again = door.Submit("lena", "Лена", "note.txt", new MemoryStream("x"u8.ToArray()), "");
+        var sent = door.Conclude(study.Card!.Id, "Альфа сохранена.");
+        var second = door.Conclude(study.Card.Id, "Другой текст.");
+        var card = door.List("yan", DoorRole.Doctor)[0];
+
+        Assert.Equal("night.EDF", study.Card.FileName);
+        Assert.Equal(StudyFault.Type, again.Fault);
+        Assert.Equal(StudyFault.None, sent);
+        Assert.Equal(StudyFault.Closed, second);
+        Assert.Equal("Альфа сохранена.", card.Conclusion);
+        Assert.Null(door.Read(study.Card.Id, "ivan", DoorRole.Operator));
+    }
+
+    private static byte[] ReadAll(Stream stream)
+    {
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        stream.Dispose();
+        return copy.ToArray();
+    }
+
+    private static Opened Open()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "scanlink-studies-" + Guid.NewGuid().ToString("N"));
+        var accounts = Path.Combine(directory, "practice.json");
+        var seeds = DoorAccounts.FromEnvironment(name => name switch
+        {
+            DoorAccounts.DoctorLoginVariable => "yan",
+            DoorAccounts.DoctorPasswordVariable => "ear",
+            DoorAccounts.OperatorLoginVariable => "ivan",
+            DoorAccounts.OperatorPasswordVariable => "site",
+            _ => null,
+        });
+        var door = new PracticeDoor(seeds, PracticeStore.Open(accounts, iterations: 1_000), StudyStore.Open(Path.Combine(directory, "studies")));
+        return new Opened(directory, accounts, door);
+    }
+
+    private sealed class Opened(string directory, string accounts, PracticeDoor door) : IDisposable
+    {
+        public string AccountsPath { get; } = accounts;
+
+        public InviteAcceptance Register(string name, string login, string password) =>
+            door.RegisterClient(name, login, password, Now);
+
+        public DoorAccount? Authenticate(string login, string password) => door.Authenticate(login, password);
+
+        public StudyResult Submit(string login, string name, string fileName, Stream content, string note) =>
+            door.SubmitStudy(login, name, fileName, content, note, Now);
+
+        public IReadOnlyList<StudyCard> List(string login, DoorRole role) => door.Studies(login, role);
+
+        public (Stream Stream, string FileName)? Read(string id, string login, DoorRole role) =>
+            door.OpenStudy(id, login, role);
+
+        public StudyFault Conclude(string id, string text) => door.Conclude(id, text, Now);
+
+        public void Dispose()
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+}

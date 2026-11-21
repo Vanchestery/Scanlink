@@ -1,0 +1,243 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Components.WebAssembly.Http;
+
+namespace Scanlink.Web;
+
+public enum DoorResult
+{
+    Ok,
+    Rejected,
+    Unconfigured,
+    Offline,
+}
+
+public enum InviteOutcome
+{
+    Created,
+    Invalid,
+    Taken,
+    Short,
+    Shape,
+    Name,
+    Offline,
+}
+
+public sealed record DoorWho(string Login, string Role, string? Name);
+
+public sealed class DoorClient(HttpClient http)
+{
+    public async Task<DoorWho?> Current()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/session", null);
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+                return null;
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return await response.Content.ReadFromJsonAsync<DoorWho>();
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<DoorResult> SignIn(string login, string password)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/login", new DoorSignIn(login, password));
+            if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
+                return DoorResult.Unconfigured;
+            return response.IsSuccessStatusCode ? DoorResult.Ok : DoorResult.Rejected;
+        }
+        catch (HttpRequestException)
+        {
+            return DoorResult.Offline;
+        }
+    }
+
+    public async Task SignOut()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/logout", null);
+        }
+        catch (HttpRequestException)
+        {
+        }
+    }
+
+    public async Task<string?> CreateInvite()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/invites", null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            var body = await response.Content.ReadFromJsonAsync<InviteUrl>();
+            return string.IsNullOrWhiteSpace(body?.Url) ? null : body.Url;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<InviteOutcome> AcceptInvite(string token, string login, string password)
+    {
+        try
+        {
+            var url = "api/invites/" + Uri.EscapeDataString(token) + "/accept";
+            using var response = await Send(HttpMethod.Post, url, new DoorSignIn(login, password));
+            if (response.IsSuccessStatusCode)
+                return InviteOutcome.Created;
+            var error = await response.Content.ReadFromJsonAsync<DoorError>();
+            return error?.Error switch
+            {
+                "taken" => InviteOutcome.Taken,
+                "short" => InviteOutcome.Short,
+                "shape" => InviteOutcome.Shape,
+                "name" => InviteOutcome.Name,
+                _ => InviteOutcome.Invalid,
+            };
+        }
+        catch (HttpRequestException)
+        {
+            return InviteOutcome.Offline;
+        }
+    }
+
+    public async Task<InviteOutcome> Register(string name, string login, string password)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/register", new DoorRegister(name, login, password));
+            if (response.IsSuccessStatusCode)
+                return InviteOutcome.Created;
+            var error = await ReadError(response);
+            return error switch
+            {
+                "taken" => InviteOutcome.Taken,
+                "short" => InviteOutcome.Short,
+                "shape" => InviteOutcome.Shape,
+                "name" => InviteOutcome.Name,
+                _ => InviteOutcome.Invalid,
+            };
+        }
+        catch (HttpRequestException)
+        {
+            return InviteOutcome.Offline;
+        }
+    }
+
+    public async Task<IReadOnlyList<StudyCard>> Studies()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/studies", null);
+            if (!response.IsSuccessStatusCode)
+                return [];
+            return await response.Content.ReadFromJsonAsync<StudyCard[]>() ?? [];
+        }
+        catch (HttpRequestException)
+        {
+            return [];
+        }
+    }
+
+    public async Task<StudySend> Upload(Stream stream, string fileName, string note)
+    {
+        try
+        {
+            using var content = new MultipartFormDataContent();
+            content.Add(new StreamContent(stream), "file", fileName);
+            content.Add(new StringContent(note), "note");
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/studies") { Content = content };
+            request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
+            using var response = await http.SendAsync(request);
+            if (response.IsSuccessStatusCode)
+                return new StudySend(await response.Content.ReadFromJsonAsync<StudyCard>(), null);
+            return new StudySend(null, await ReadError(response) ?? "offline");
+        }
+        catch (HttpRequestException)
+        {
+            return new StudySend(null, "offline");
+        }
+    }
+
+    public async Task<byte[]?> StudyFile(string id)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/studies/" + Uri.EscapeDataString(id) + "/file", null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return await response.Content.ReadAsByteArrayAsync();
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<string?> SendConclusion(string id, string text)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/studies/" + Uri.EscapeDataString(id) + "/conclusion", new DoorConclusion(text));
+            if (response.IsSuccessStatusCode)
+                return null;
+            return await ReadError(response) ?? "offline";
+        }
+        catch (HttpRequestException)
+        {
+            return "offline";
+        }
+    }
+
+    private async Task<HttpResponseMessage> Send(HttpMethod method, string url, object? body)
+    {
+        var request = new HttpRequestMessage(method, url);
+        request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
+        if (body is not null)
+            request.Content = JsonContent.Create(body);
+        return await http.SendAsync(request);
+    }
+
+    private static async Task<string?> ReadError(HttpResponseMessage response)
+    {
+        try
+        {
+            return (await response.Content.ReadFromJsonAsync<DoorError>())?.Error;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private sealed record DoorSignIn(string Login, string Password);
+
+    private sealed record DoorRegister(string Name, string Login, string Password);
+
+    private sealed record DoorConclusion(string Text);
+
+    private sealed record InviteUrl(string Url);
+
+    private sealed record DoorError(string? Error);
+}
+
+public sealed record StudyCard(
+    string Id,
+    string ClientName,
+    string FileName,
+    string Note,
+    DateTimeOffset RequestedAt,
+    string? Conclusion,
+    DateTimeOffset? ConcludedAt);
+
+public sealed record StudySend(StudyCard? Card, string? Error);

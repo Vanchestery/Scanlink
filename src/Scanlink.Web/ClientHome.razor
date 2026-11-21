@@ -1,0 +1,121 @@
+@inject DoorClient Door
+@inject NavigationManager Navigation
+
+<div class="client-page">
+    <div class="row">
+        <h1>@(string.IsNullOrWhiteSpace(Name) ? "Запрос" : Name)</h1>
+        <button class="button ghost" type="button" @onclick="Leave">Выйти</button>
+    </div>
+    <form @onsubmit="Submit" @onsubmit:preventDefault>
+        <label class="button file">
+            Выбрать файл
+            <InputFile OnChange="Pick" accept=".edf,.bdf,.EDF,.BDF" disabled="@busy" />
+        </label>
+        @if (file is not null)
+        {
+            <p>@file.Name</p>
+        }
+        <label>
+            Комментарий
+            <textarea rows="3" @bind="note" disabled="@busy"></textarea>
+        </label>
+        @if (message is not null)
+        {
+            <p class="error">@message</p>
+        }
+        <button class="button" type="submit" disabled="@(busy || file is null)">Отправить запрос</button>
+    </form>
+    @if (studies.Count == 0)
+    {
+        <p class="empty">Запросов пока нет.</p>
+    }
+    else
+    {
+        <ul class="requests">
+            @foreach (var item in studies)
+            {
+                <li>
+                    <strong>@item.FileName</strong>
+                    <span>@When(item.RequestedAt)</span>
+                    <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
+                    @if (!string.IsNullOrWhiteSpace(item.Note))
+                    {
+                        <p>@item.Note</p>
+                    }
+                    @if (item.Conclusion is not null)
+                    {
+                        <p>@item.Conclusion</p>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    [Parameter]
+    public string Name { get; set; } = "";
+
+    private readonly List<StudyCard> studies = [];
+    private IBrowserFile? file;
+    private string note = "";
+    private string? message;
+    private bool busy;
+
+    protected override async Task OnInitializedAsync() => await Reload();
+
+    private void Pick(InputFileChangeEventArgs args)
+    {
+        file = args.File;
+        message = null;
+    }
+
+    private async Task Submit()
+    {
+        if (file is null)
+            return;
+        if (file.Size > 256L * 1024 * 1024)
+        {
+            message = "Файл больше 256 МБ.";
+            return;
+        }
+
+        busy = true;
+        message = null;
+        await using var stream = file.OpenReadStream(256L * 1024 * 1024);
+        var sent = await Door.Upload(stream, file.Name, note);
+        busy = false;
+        if (sent.Card is null)
+        {
+            message = sent.Error switch
+            {
+                "type" => "Нужен файл EDF или BDF.",
+                "size" => "Файл больше 256 МБ.",
+                "empty" => "Файл пустой.",
+                "note" => "Комментарий длиннее 500 знаков.",
+                "offline" => "Нет связи с дверью.",
+                _ => "Запрос не отправился.",
+            };
+            return;
+        }
+
+        file = null;
+        note = "";
+        await Reload();
+    }
+
+    private async Task Reload()
+    {
+        studies.Clear();
+        studies.AddRange(await Door.Studies());
+    }
+
+    private async Task Leave()
+    {
+        await Door.SignOut();
+        Navigation.NavigateTo("/", forceLoad: true);
+    }
+
+    private static string When(DateTimeOffset moment) =>
+        moment.ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+}

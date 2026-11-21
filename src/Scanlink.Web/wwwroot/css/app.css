@@ -74,6 +74,146 @@ header {
     cursor: default;
 }
 
+.cabinet-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: #fff;
+    overflow: auto;
+}
+
+.door {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.door-card {
+    width: 280px;
+    background: #f7f8fa;
+    border: 1px solid #d5dde6;
+    border-radius: 8px;
+    padding: 20px;
+}
+
+.door-card.wide {
+    width: 640px;
+}
+
+.door-card h2 {
+    margin: 18px 0 8px;
+    font-size: 16px;
+}
+
+.client-page {
+    max-width: 640px;
+    margin: 24px auto 40px;
+    padding: 0 16px;
+}
+
+.client-page h1 {
+    margin: 0;
+    font-size: 20px;
+}
+
+.client-page .row {
+    justify-content: space-between;
+    margin-bottom: 16px;
+}
+
+.client-page textarea,
+.client-page input {
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid #c5d0dc;
+    border-radius: 4px;
+    padding: 6px 8px;
+    font: inherit;
+}
+
+.requests {
+    list-style: none;
+    margin: 16px 0 0;
+    padding: 0;
+}
+
+.requests li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    align-items: baseline;
+    border-top: 1px solid #d5dde6;
+    padding: 10px 0;
+}
+
+.requests li p {
+    flex-basis: 100%;
+    margin: 0;
+    white-space: pre-wrap;
+}
+
+.study-box {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: end;
+    margin-top: 8px;
+}
+
+.study-box label {
+    flex: 1 1 280px;
+}
+
+.study-box textarea {
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid #c5d0dc;
+    border-radius: 4px;
+    padding: 6px 8px;
+    font: inherit;
+}
+
+.door-card p {
+    margin: 0 0 12px;
+    line-height: 1.4;
+}
+
+.door-card textarea {
+    border: 1px solid #c5d0dc;
+    border-radius: 4px;
+    padding: 6px 8px;
+    font: inherit;
+    width: 100%;
+    box-sizing: border-box;
+    resize: none;
+}
+
+.door-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.door-card h1 {
+    margin: 0 0 14px;
+    font-size: 18px;
+}
+
+.door-card label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 10px;
+}
+
+.door-card input {
+    border: 1px solid #c5d0dc;
+    border-radius: 4px;
+    padding: 6px 8px;
+    font: inherit;
+}
+
 .file input {
     display: none;
 }

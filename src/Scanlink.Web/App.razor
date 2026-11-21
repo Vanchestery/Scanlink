@@ -1,1 +1,91 @@
-﻿<Viewer />
+﻿@inject DoorClient Door
+@inject NavigationManager Navigation
+
+@if (!ready)
+{
+    <p class="empty">Проверяю вход…</p>
+}
+else if (inviteToken is not null)
+{
+    <InviteAccept Token="inviteToken" />
+}
+else if (registering)
+{
+    <ClientRegister OnEntered="Enter" OnCancel="StopRegister" />
+}
+else if (inside && client)
+{
+    <ClientHome Name="@displayName" />
+}
+else if (inside)
+{
+    <Viewer OfferCabinet="doctor" StudyId="@studyId" StudyToken="studyToken" OnCabinet="ShowCabinet" OnLeaveStudy="LeaveStudy" />
+    @if (cabinet)
+    {
+        <div class="cabinet-layer">
+            <Cabinet OnTrace="ShowTrace" OnView="OpenStudy" />
+        </div>
+    }
+}
+else
+{
+    <LoginDoor OnEntered="Enter" OnRegister="StartRegister" />
+}
+
+@code {
+    private bool ready;
+    private bool inside;
+    private bool registering;
+    private bool cabinet;
+    private string? role;
+    private string displayName = "";
+    private string? inviteToken;
+    private string? studyId;
+    private int studyToken;
+
+    private bool doctor => role == "doctor";
+    private bool client => role == "client";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var relative = Navigation.ToBaseRelativePath(Navigation.Uri);
+        var cut = relative.IndexOfAny(['?', '#']);
+        if (cut >= 0)
+            relative = relative[..cut];
+        relative = relative.Trim('/');
+        if (relative.StartsWith("invite/", StringComparison.OrdinalIgnoreCase))
+            inviteToken = Uri.UnescapeDataString(relative["invite/".Length..]);
+
+        if (inviteToken is null)
+            await Enter();
+        ready = true;
+    }
+
+    private async Task Enter()
+    {
+        var who = await Door.Current();
+        inside = who is not null;
+        role = who?.Role;
+        displayName = who?.Name ?? "";
+        cabinet = false;
+        inviteToken = null;
+        registering = false;
+    }
+
+    private void StartRegister() => registering = true;
+
+    private void StopRegister() => registering = false;
+
+    private void ShowCabinet() => cabinet = true;
+
+    private void ShowTrace() => cabinet = false;
+
+    private void OpenStudy(string id)
+    {
+        studyId = id;
+        studyToken++;
+        cabinet = false;
+    }
+
+    private void LeaveStudy() => studyId = null;
+}
