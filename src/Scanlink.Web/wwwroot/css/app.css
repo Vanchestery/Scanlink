@@ -59,6 +59,16 @@ header {
     color: #1b6ec2;
 }
 
+.button.on {
+    background: #143e66;
+    border-color: #143e66;
+    color: white;
+}
+
+.title {
+    flex: 1;
+}
+
 .button:disabled {
     opacity: 0.5;
     cursor: default;
@@ -99,10 +109,24 @@ select {
     color: #9b1c1c;
 }
 
+.workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    background: #f3edd6;
+}
+
 .stage {
     flex: 1;
+    min-height: 0;
     overflow: auto;
-    background: #fbfbfc;
+    background: #f3edd6;
+}
+
+.print-only {
+    display: none;
 }
 
 .empty {
@@ -122,12 +146,8 @@ select {
     position: sticky;
     left: 0;
     z-index: 1;
-    background: #f7f8fa;
-    border-right: 1px solid #d5dde6;
-}
-
-.ruler-gap {
-    height: 22px;
+    background: #f7f4ea;
+    border-right: 1px solid #e0d3b0;
 }
 
 .label {
@@ -151,6 +171,87 @@ canvas {
     display: block;
     touch-action: pan-y;
     cursor: grab;
+}
+
+canvas.ruler {
+    cursor: crosshair;
+    touch-action: none;
+}
+
+.timebar {
+    flex: none;
+    display: flex;
+    align-items: stretch;
+    background: #f7f4ea;
+    border-top: 1px solid #e0d3b0;
+    padding-bottom: 4px;
+}
+
+.time-gap {
+    width: 92px;
+    flex: none;
+}
+
+.time-paper {
+    flex: 1;
+    min-width: 0;
+}
+
+.time-paper canvas {
+    cursor: default;
+    touch-action: auto;
+}
+
+.caliper {
+    position: absolute;
+    right: 22px;
+    bottom: 64px;
+    z-index: 2;
+    pointer-events: none;
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    color: #1e3a8a;
+    font-size: 11px;
+}
+
+.caliper span {
+    align-self: center;
+}
+
+.caliper i {
+    width: 8px;
+    border-left: 2px solid #1e3a8a;
+    border-top: 2px solid #1e3a8a;
+    border-bottom: 2px solid #1e3a8a;
+    box-sizing: border-box;
+}
+
+@media print {
+    @page {
+        size: A4 landscape;
+        margin: 12mm;
+    }
+
+    .no-print, .caliper {
+        display: none !important;
+    }
+
+    .print-only {
+        display: block;
+        margin: 4px 0 8px;
+    }
+
+    .app, .workspace, .stage {
+        height: auto;
+        overflow: visible;
+        display: block;
+    }
+
+    canvas {
+        width: 100% !important;
+        height: auto !important;
+    }
 }
 
 #blazor-error-ui {
