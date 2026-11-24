@@ -31,6 +31,22 @@ public class StudyStoreTests
     }
 
     [Fact]
+    public void The_name_typed_before_sending_replaces_the_registration_name()
+    {
+        using var door = Open();
+        door.Register("UserTest", "lena", "password-client-9");
+        using var empty = new MemoryStream("edf-bytes"u8.ToArray());
+        var blank = door.Submit("lena", "   ", "night.edf", empty, "");
+        using var file = new MemoryStream("edf-bytes"u8.ToArray());
+        var study = door.Submit("lena", "Иванов Иван Иванович", "night.edf", file, "");
+
+        Assert.Equal(StudyFault.Name, blank.Fault);
+        Assert.Equal("Иванов Иван Иванович", study.Card!.ClientName);
+        Assert.Equal("Иванов Иван Иванович", door.Authenticate("lena", "password-client-9")?.Name);
+        Assert.DoesNotContain(door.List("yan", DoorRole.Doctor), card => card.ClientName != "Иванов Иван Иванович");
+    }
+
+    [Fact]
     public void Conclusion_is_sent_once_and_a_foreign_file_is_refused()
     {
         using var door = Open();

@@ -9,6 +9,7 @@ public enum StudyFault
     Size,
     Empty,
     Note,
+    Name,
     Missing,
     Closed,
     Text,
@@ -60,6 +61,9 @@ public sealed class StudyStore
 
     public StudyResult Add(string clientLogin, string clientName, string fileName, Stream content, string note, DateTimeOffset now)
     {
+        var cleanName = clientName.Trim();
+        if (!PracticeStore.NameOk(cleanName))
+            return new StudyResult(StudyFault.Name, null);
         var cleanNote = note.Trim();
         if (cleanNote.Length > 500)
             return new StudyResult(StudyFault.Note, null);
@@ -99,7 +103,7 @@ public sealed class StudyStore
         {
             Id = id,
             ClientLogin = clientLogin,
-            ClientName = clientName,
+            ClientName = cleanName,
             FileName = safeName,
             Stored = stored,
             Note = cleanNote,

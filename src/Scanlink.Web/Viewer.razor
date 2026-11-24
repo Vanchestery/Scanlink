@@ -10,6 +10,10 @@
             <button type="button" class="button ghost no-print" @onclick="OpenExample" disabled="@loading">Пример</button>
             <div class="title">
                 <strong>@(fileName ?? "Лента ЭЭГ")</strong>
+                @if (!string.IsNullOrWhiteSpace(studyClientName))
+                {
+                    <span>@studyClientName</span>
+                }
                 <span>@Summary</span>
             </div>
             <button type="button" class="button ghost no-print @(rulerOn ? "on" : null)" @onclick="ToggleRuler" disabled="@NoWaves">Линейка</button>
@@ -136,6 +140,10 @@
             else if (recording is null)
             {
                 <p class="empty">Откройте EDF или BDF с диска либо нажмите «Пример».</p>
+            }
+            else if (recording.Signals.Any(signal => signal.IsAnnotation) && !recording.Signals.Any(signal => !signal.IsAnnotation && signal.SampleRateHz is > 0))
+            {
+                <p class="empty">В файле нет кривых. Есть только отметки, их на ленте не рисуем.</p>
             }
             else if (NoWaves)
             {

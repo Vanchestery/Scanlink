@@ -3,7 +3,7 @@
 
 <div class="client-page">
     <div class="row">
-        <h1>@(string.IsNullOrWhiteSpace(Name) ? "Запрос" : Name)</h1>
+        <h1>@(string.IsNullOrWhiteSpace(heading) ? "Запрос" : heading)</h1>
         <button class="button ghost" type="button" @onclick="Leave">Выйти</button>
     </div>
     <form @onsubmit="Submit" @onsubmit:preventDefault>
@@ -15,6 +15,11 @@
         {
             <p>@file.Name</p>
         }
+        <p class="hint">ФИО нужны настоящие: врач поставит их в оформление результатов исследования. Если при регистрации было другое имя, исправьте его здесь.</p>
+        <label>
+            ФИО
+            <input @bind="patientName" maxlength="80" autocomplete="name" disabled="@busy" />
+        </label>
         <label>
             Комментарий
             <textarea rows="3" @bind="note" disabled="@busy"></textarea>
@@ -36,6 +41,7 @@
             {
                 <li>
                     <strong>@item.FileName</strong>
+                    <span>@item.ClientName</span>
                     <span>@When(item.RequestedAt)</span>
                     <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
                     @if (!string.IsNullOrWhiteSpace(item.Note))
@@ -59,10 +65,17 @@
     private readonly List<StudyCard> studies = [];
     private IBrowserFile? file;
     private string note = "";
+    private string patientName = "";
+    private string heading = "";
     private string? message;
     private bool busy;
 
-    protected override async Task OnInitializedAsync() => await Reload();
+    protected override async Task OnInitializedAsync()
+    {
+        patientName = Name;
+        heading = Name;
+        await Reload();
+    }
 
     private void Pick(InputFileChangeEventArgs args)
     {
@@ -80,10 +93,17 @@
             return;
         }
 
+        var cleanName = patientName.Trim();
+        if (!PersonName(cleanName))
+        {
+            message = "Напишите настоящее ФИО: буквами, до 80 знаков.";
+            return;
+        }
+
         busy = true;
         message = null;
         await using var stream = file.OpenReadStream(256L * 1024 * 1024);
-        var sent = await Door.Upload(stream, file.Name, note);
+        var sent = await Door.Upload(stream, file.Name, note, cleanName);
         busy = false;
         if (sent.Card is null)
         {
@@ -93,6 +113,7 @@
                 "size" => "Файл больше 256 МБ.",
                 "empty" => "Файл пустой.",
                 "note" => "Комментарий длиннее 500 знаков.",
+                "name" => "Напишите настоящее ФИО: буквами, до 80 знаков.",
                 "offline" => "Нет связи с дверью.",
                 _ => "Запрос не отправился.",
             };
@@ -101,7 +122,22 @@
 
         file = null;
         note = "";
+        heading = cleanName;
         await Reload();
+    }
+
+    private static bool PersonName(string name)
+    {
+        if (name.Length is < 1 or > 80)
+            return false;
+        foreach (var letter in name)
+        {
+            if (char.IsLetterOrDigit(letter) || letter is ' ' or '-' or '.')
+                continue;
+            return false;
+        }
+
+        return true;
     }
 
     private async Task Reload()

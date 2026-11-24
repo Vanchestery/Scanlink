@@ -203,7 +203,35 @@ public sealed class PracticeStore
         }
     }
 
-    private static bool NameOk(string name)
+    public bool RememberName(string login, string name, DateTimeOffset now)
+    {
+        var clean = name.Trim();
+        if (!NameOk(clean))
+            return false;
+
+        lock (gate)
+        {
+            var found = Find(login);
+            if (found is null || found.Role != DoorRole.Client)
+                return false;
+            if (found.Name == clean)
+                return true;
+            found.Name = clean;
+            Save(now);
+            return true;
+        }
+    }
+
+    public DoorAccount? Named(string login)
+    {
+        lock (gate)
+        {
+            var found = Find(login);
+            return found is null ? null : new DoorAccount(found.Login, "", found.Role, found.Name);
+        }
+    }
+
+    internal static bool NameOk(string name)
     {
         if (name.Length is < 1 or > 80)
             return false;

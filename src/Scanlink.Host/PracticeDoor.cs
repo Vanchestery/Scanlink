@@ -42,8 +42,15 @@ public sealed class PracticeDoor
         return store.RegisterClient(name, login, password, now, seeds.HasLogin(login.Trim()));
     }
 
-    public StudyResult SubmitStudy(string clientLogin, string clientName, string fileName, Stream content, string note, DateTimeOffset now) =>
-        studies.Add(clientLogin, clientName, fileName, content, note, now);
+    public StudyResult SubmitStudy(string clientLogin, string clientName, string fileName, Stream content, string note, DateTimeOffset now)
+    {
+        var result = studies.Add(clientLogin, clientName, fileName, content, note, now);
+        if (result.Fault == StudyFault.None)
+            store.RememberName(clientLogin, clientName, now);
+        return result;
+    }
+
+    public DoorAccount? Named(string login) => store.Named(login);
 
     public IReadOnlyList<StudyCard> Studies(string login, DoorRole role) => studies.List(login, role);
 

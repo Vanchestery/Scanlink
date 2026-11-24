@@ -149,13 +149,14 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
-    public async Task<StudySend> Upload(Stream stream, string fileName, string note)
+    public async Task<StudySend> Upload(Stream stream, string fileName, string note, string name)
     {
         try
         {
             using var content = new MultipartFormDataContent();
             content.Add(new StreamContent(stream), "file", fileName);
             content.Add(new StringContent(note), "note");
+            content.Add(new StringContent(name), "name");
             using var request = new HttpRequestMessage(HttpMethod.Post, "api/studies") { Content = content };
             request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
             using var response = await http.SendAsync(request);

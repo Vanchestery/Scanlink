@@ -39,6 +39,15 @@ builder.Services.AddSingleton(CreateDoor);
 var app = builder.Build();
 app.UseAuthentication();
 app.UseAuthorization();
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path.Value;
+    if (path is not null
+        && path.StartsWith("/js/trace.", StringComparison.Ordinal)
+        && path.EndsWith(".js", StringComparison.Ordinal))
+        context.Request.Path = "/js/trace.js";
+    await next();
+});
 app.UseBlazorFrameworkFiles();
 app.UseStaticFiles();
 
@@ -138,15 +147,19 @@ app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door) =>
         return Results.Json(new { error = "empty" }, statusCode: StatusCodes.Status400BadRequest);
 
     await using var stream = file.OpenReadStream();
+    var login = http.User.Identity!.Name!;
     var result = door.SubmitStudy(
-        http.User.Identity!.Name!,
-        http.User.FindFirstValue(ClaimTypes.GivenName) ?? "",
+        login,
+        form["name"].ToString(),
         file.FileName,
         stream,
         form["note"].ToString(),
         DateTimeOffset.UtcNow);
     if (result.Fault != StudyFault.None)
         return AsStudyFault(result.Fault);
+    var named = door.Named(login);
+    if (named is not null)
+        await SignIn(http, named);
     return Results.Ok(result.Card);
 }).DisableAntiforgery();
 
@@ -207,6 +220,7 @@ static IResult AsStudyFault(StudyFault fault) => fault switch
     StudyFault.Size => Results.Json(new { error = "size" }, statusCode: StatusCodes.Status400BadRequest),
     StudyFault.Empty => Results.Json(new { error = "empty" }, statusCode: StatusCodes.Status400BadRequest),
     StudyFault.Note => Results.Json(new { error = "note" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Name => Results.Json(new { error = "name" }, statusCode: StatusCodes.Status400BadRequest),
     StudyFault.Text => Results.Json(new { error = "text" }, statusCode: StatusCodes.Status400BadRequest),
     StudyFault.Closed => Results.Json(new { error = "closed" }, statusCode: StatusCodes.Status409Conflict),
     _ => Results.NotFound(),

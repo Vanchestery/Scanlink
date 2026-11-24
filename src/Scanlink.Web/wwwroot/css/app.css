@@ -122,6 +122,15 @@ header {
     margin-bottom: 16px;
 }
 
+.client-page form > label:not(.button) {
+    display: block;
+    margin: 12px 0 8px;
+}
+
+.client-page .hint {
+    margin: 12px 0 0;
+}
+
 .client-page textarea,
 .client-page input {
     width: 100%;

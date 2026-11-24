@@ -51,6 +51,7 @@ public partial class Viewer : ComponentBase
     private string conclusion = "";
     private string? conclusionMessage;
     private bool conclusionSent;
+    private string studyClientName = "";
 
     private IJSObjectReference? module;
     private DotNetObjectReference<Viewer>? resizeRef;
@@ -261,6 +262,7 @@ public partial class Viewer : ComponentBase
                 return;
             conclusion = card?.Conclusion ?? "";
             conclusionSent = card?.Conclusion is not null;
+            studyClientName = card?.ClientName ?? "";
             var buffer = new MemoryStream(bytes);
             try
             {
@@ -325,6 +327,7 @@ public partial class Viewer : ComponentBase
     private async Task OpenFile(InputFileChangeEventArgs args)
     {
         loadGeneration++;
+        studyClientName = "";
         if (StudyId is not null)
             await OnLeaveStudy.InvokeAsync();
         var file = args.File;
@@ -360,6 +363,7 @@ public partial class Viewer : ComponentBase
     private async Task OpenExample()
     {
         loadGeneration++;
+        studyClientName = "";
         if (StudyId is not null)
             await OnLeaveStudy.InvokeAsync();
         error = null;
@@ -439,7 +443,12 @@ public partial class Viewer : ComponentBase
         Navigation.NavigateTo("/", forceLoad: true);
     }
 
-    private void OpenReport() => reportOpen = true;
+    private void OpenReport()
+    {
+        if (string.IsNullOrWhiteSpace(reportDraft.PatientName) && !string.IsNullOrWhiteSpace(studyClientName))
+            reportDraft.PatientName = studyClientName;
+        reportOpen = true;
+    }
 
     private void CloseReport() => reportOpen = false;
 
