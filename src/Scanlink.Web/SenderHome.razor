@@ -1,0 +1,141 @@
+@inject DoorClient Door
+
+<div class="client-page">
+    <h1>@(string.IsNullOrWhiteSpace(Name) ? "Исследования" : Name)</h1>
+    <form @onsubmit="Submit" @onsubmit:preventDefault>
+        <label class="button file">
+            Выбрать файл
+            <InputFile OnChange="Pick" accept=".edf,.bdf,.EDF,.BDF" disabled="@busy" />
+        </label>
+        @if (file is not null)
+        {
+            <p>@file.Name</p>
+        }
+        <p class="hint">ФИО пациента нужны настоящие: врач поставит их в оформление результатов исследования.</p>
+        <label>
+            ФИО пациента
+            <input @bind="patientName" maxlength="80" autocomplete="name" disabled="@busy" />
+        </label>
+        <label>
+            Комментарий
+            <textarea rows="3" @bind="note" disabled="@busy"></textarea>
+        </label>
+        @if (message is not null)
+        {
+            <p class="error">@message</p>
+        }
+        <button class="button" type="submit" disabled="@(busy || file is null)">Отправить исследование</button>
+    </form>
+    @if (studies.Count == 0)
+    {
+        <p class="empty">Исследований пока нет.</p>
+    }
+    else
+    {
+        <ul class="requests">
+            @foreach (var item in studies)
+            {
+                <li>
+                    <strong>@item.ClientName</strong>
+                    <span>@item.FileName</span>
+                    <span>@When(item.RequestedAt)</span>
+                    <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
+                    @if (!string.IsNullOrWhiteSpace(item.Note))
+                    {
+                        <p>@item.Note</p>
+                    }
+                    @if (item.Conclusion is not null)
+                    {
+                        <p>@item.Conclusion</p>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    [Parameter]
+    public string Name { get; set; } = "";
+
+    private readonly List<StudyCard> studies = [];
+    private IBrowserFile? file;
+    private string note = "";
+    private string patientName = "";
+    private string? message;
+    private bool busy;
+
+    protected override async Task OnInitializedAsync() => await Reload();
+
+    private void Pick(InputFileChangeEventArgs args)
+    {
+        file = args.File;
+        message = null;
+    }
+
+    private async Task Submit()
+    {
+        if (file is null)
+            return;
+        if (file.Size > 256L * 1024 * 1024)
+        {
+            message = "Файл больше 256 МБ.";
+            return;
+        }
+
+        var cleanName = patientName.Trim();
+        if (!PersonName(cleanName))
+        {
+            message = "Напишите ФИО пациента: буквами, до 80 знаков.";
+            return;
+        }
+
+        busy = true;
+        message = null;
+        await using var stream = file.OpenReadStream(256L * 1024 * 1024);
+        var sent = await Door.Upload(stream, file.Name, note, cleanName);
+        busy = false;
+        if (sent.Card is null)
+        {
+            message = sent.Error switch
+            {
+                "type" => "Нужен файл EDF или BDF.",
+                "size" => "Файл больше 256 МБ.",
+                "empty" => "Файл пустой.",
+                "note" => "Комментарий длиннее 500 знаков.",
+                "name" => "Напишите ФИО пациента: буквами, до 80 знаков.",
+                "offline" => "Нет связи с дверью.",
+                _ => "Исследование не отправилось.",
+            };
+            return;
+        }
+
+        file = null;
+        note = "";
+        patientName = "";
+        await Reload();
+    }
+
+    private static bool PersonName(string name)
+    {
+        if (name.Length is < 1 or > 80)
+            return false;
+        foreach (var letter in name)
+        {
+            if (char.IsLetterOrDigit(letter) || letter is ' ' or '-' or '.')
+                continue;
+            return false;
+        }
+
+        return true;
+    }
+
+    private async Task Reload()
+    {
+        studies.Clear();
+        studies.AddRange(await Door.Studies());
+    }
+
+    private static string When(DateTimeOffset moment) =>
+        moment.ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+}

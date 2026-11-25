@@ -83,36 +83,30 @@ app.MapPost("/api/logout", async (HttpContext http) =>
 });
 
 app.MapPost("/api/invites", (ClaimsPrincipal user, PracticeDoor door, HttpContext http) =>
-{
-    if (user.Identity?.IsAuthenticated != true)
-        return Results.Unauthorized();
-    if (user.FindFirstValue(ClaimTypes.Role) != DoorAccounts.RoleName(DoorRole.Doctor))
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    InviteLink(user, door, http, DoorRole.Reader));
 
-    var token = door.CreateInvite(DateTimeOffset.UtcNow);
-    var url = $"{http.Request.Scheme}://{http.Request.Host}/invite/{token}";
-    return Results.Ok(new { url });
+app.MapPost("/api/invites/sending", (ClaimsPrincipal user, PracticeDoor door, HttpContext http) =>
+    InviteLink(user, door, http, DoorRole.Sender));
+
+app.MapGet("/api/invites/{token}", (string token, PracticeDoor door) =>
+{
+    var role = door.InviteRole(token, DateTimeOffset.UtcNow);
+    return role is null ? Results.NotFound() : Results.Ok(new { role = DoorAccounts.RoleName(role.Value) });
 });
 
-app.MapPost("/api/invites/{token}/accept", async (string token, LoginBody body, PracticeDoor door, HttpContext http) =>
+app.MapPost("/api/invites/{token}/accept", async (string token, AcceptBody body, PracticeDoor door, HttpContext http) =>
 {
     if (!door.IsConfigured)
         return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
 
-    var acceptance = door.AcceptInvite(token, body.Login ?? "", body.Password ?? "", DateTimeOffset.UtcNow);
-    switch (acceptance.Fault)
-    {
-        case InviteFault.Invalid:
-            return Results.Json(new { error = "invalid" }, statusCode: StatusCodes.Status404NotFound);
-        case InviteFault.Taken:
-            return Results.Json(new { error = "taken" }, statusCode: StatusCodes.Status409Conflict);
-        case InviteFault.Short:
-            return Results.Json(new { error = "short" }, statusCode: StatusCodes.Status400BadRequest);
-        case InviteFault.Shape:
-            return Results.Json(new { error = "shape" }, statusCode: StatusCodes.Status400BadRequest);
-    }
+    var acceptance = door.AcceptInvite(token, body.Login ?? "", body.Password ?? "", DateTimeOffset.UtcNow, body.Name ?? "");
+    if (acceptance.Fault != InviteFault.None)
+        return AsFault(acceptance.Fault);
 
-    await SignIn(http, new DoorAccount(acceptance.Login!, "", DoorRole.Reader));
+    var named = door.Named(acceptance.Login!);
+    if (named is null)
+        return Results.StatusCode(StatusCodes.Status500InternalServerError);
+    await SignIn(http, named);
     return Results.NoContent();
 });
 
@@ -131,14 +125,14 @@ app.MapPost("/api/register", async (RegisterBody body, PracticeDoor door, HttpCo
 
 app.MapGet("/api/studies", (ClaimsPrincipal user, PracticeDoor door) =>
 {
-    if (RoleOf(user) is not DoorRole.Doctor and not DoorRole.Client)
+    if (RoleOf(user) is not DoorRole.Doctor and not DoorRole.Client and not DoorRole.Sender)
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     return Results.Ok(door.Studies(user.Identity!.Name!, RoleOf(user)!.Value));
 });
 
 app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door) =>
 {
-    if (RoleOf(http.User) != DoorRole.Client)
+    if (RoleOf(http.User) is not DoorRole.Client and not DoorRole.Sender)
         return Results.StatusCode(StatusCodes.Status403Forbidden);
 
     var form = await http.Request.ReadFormAsync();
@@ -166,7 +160,7 @@ app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door) =>
 app.MapGet("/api/studies/{id}/file", (string id, ClaimsPrincipal user, PracticeDoor door) =>
 {
     var role = RoleOf(user);
-    if (role is not DoorRole.Doctor and not DoorRole.Client)
+    if (role is not DoorRole.Doctor and not DoorRole.Client and not DoorRole.Sender)
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     var opened = door.OpenStudy(id, user.Identity!.Name!, role.Value);
     if (opened is null)
@@ -226,6 +220,18 @@ static IResult AsStudyFault(StudyFault fault) => fault switch
     _ => Results.NotFound(),
 };
 
+static IResult InviteLink(ClaimsPrincipal user, PracticeDoor door, HttpContext http, DoorRole role)
+{
+    if (user.Identity?.IsAuthenticated != true)
+        return Results.Unauthorized();
+    if (user.FindFirstValue(ClaimTypes.Role) != DoorAccounts.RoleName(DoorRole.Doctor))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+    var token = door.CreateInvite(DateTimeOffset.UtcNow, role);
+    var url = $"{http.Request.Scheme}://{http.Request.Host}/invite/{token}";
+    return Results.Ok(new { url });
+}
+
 static async Task SignIn(HttpContext http, DoorAccount account)
 {
     var claims = new List<Claim>
@@ -242,6 +248,8 @@ static async Task SignIn(HttpContext http, DoorAccount account)
 }
 
 internal sealed record LoginBody(string? Login, string? Password);
+
+internal sealed record AcceptBody(string? Login, string? Password, string? Name);
 
 internal sealed record RegisterBody(string? Name, string? Login, string? Password);
 

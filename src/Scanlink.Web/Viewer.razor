@@ -2,28 +2,50 @@
 
 <div class="app">
     <header>
-        <div class="row">
-            <label class="button file no-print">
-                Открыть
-                <InputFile OnChange="OpenFile" accept=".edf,.bdf,.EDF,.BDF" disabled="@loading" />
-            </label>
-            <button type="button" class="button ghost no-print" @onclick="OpenExample" disabled="@loading">Пример</button>
+        <div class="row tools no-print">
+            <div class="tool-group">
+                <label class="button ghost tool file">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5z" /></svg>
+                    Открыть
+                    <InputFile OnChange="OpenFile" accept=".edf,.bdf,.EDF,.BDF" disabled="@loading" />
+                </label>
+                <button type="button" class="button ghost tool" @onclick="OpenExample" disabled="@loading">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5h8L18 8.5V19.5H6z" /><path d="M14 4.5V8.5H18" /><path d="M8 14.5c1-.8 1.6-.8 2.4 0s1.5.8 2.4 0 1.6-.8 2.6 0" /></svg>
+                    Пример
+                </button>
+            </div>
+            <div class="tool-group">
+                <button type="button" class="button ghost tool @(rulerOn ? "on" : null)" @onclick="ToggleRuler" disabled="@NoWaves">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v8H4z" /><path d="M8 8v3M12 8v4M16 8v3" /></svg>
+                    Линейка
+                </button>
+                <button type="button" class="button ghost tool" @onclick="ShowVideo" disabled="@NoWaves">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5h16v9H4z" /><path d="M10 10v4.5l4-2.25z" /></svg>
+                    Добавить видео
+                </button>
+            </div>
+            <div class="tool-group">
+                <button type="button" class="button ghost tool" @onclick="Print" disabled="@NoWaves">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V4.5h10V8" /><path d="M6 16.5H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-1" /><path d="M7 13.5h10V20H7z" /></svg>
+                    Печать
+                </button>
+                <button type="button" class="button ghost tool" @onclick="OpenReport" disabled="@NoWaves">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7L18.5 8V20.5H7z" /><path d="M14 3.5V8h4.5" /><path d="M9.5 12.5h5M9.5 16h5" /></svg>
+                    Отчет
+                </button>
+            </div>
             <div class="title">
                 <strong>@(fileName ?? "Лента ЭЭГ")</strong>
                 @if (!string.IsNullOrWhiteSpace(studyClientName))
                 {
                     <span>@studyClientName</span>
                 }
+                @if (!string.IsNullOrWhiteSpace(studySenderName))
+                {
+                    <span>от @studySenderName</span>
+                }
                 <span>@Summary</span>
             </div>
-            <button type="button" class="button ghost no-print @(rulerOn ? "on" : null)" @onclick="ToggleRuler" disabled="@NoWaves">Линейка</button>
-            <button type="button" class="button ghost no-print" @onclick="Print" disabled="@NoWaves">Печать</button>
-            <button type="button" class="button ghost no-print" @onclick="OpenReport" disabled="@NoWaves">Отчет</button>
-            @if (OfferCabinet)
-            {
-                <button type="button" class="button ghost no-print" @onclick="OnCabinet">Кабинет</button>
-            }
-            <button type="button" class="button ghost no-print" @onclick="SignOut">Выйти</button>
         </div>
         @if (StudyId is not null)
         {
@@ -184,7 +206,12 @@
                 <i></i>
             </div>
             <footer class="timebar" @ref="timebar">
-                <div class="time-gap"></div>
+                <div class="time-gap">
+                    <button type="button" class="tape-play no-print @(playing ? "is-playing" : null)" @onclick="TogglePlayback" disabled="@NoWaves" aria-label="@(playing ? "Пауза" : "Воспроизвести")">
+                        <svg class="when-paused" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5v11l9-5.5z" /></svg>
+                        <svg class="when-playing" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 6h3v12h-3zM13.5 6h3v12h-3z" /></svg>
+                    </button>
+                </div>
                 <div class="time-paper">
                     <canvas @ref="rulerCanvas"></canvas>
                     <input class="scrub no-print" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
@@ -195,4 +222,50 @@
         }
     </div>
     <ReportDialog Open="reportOpen" Draft="reportDraft" ExamStart="@(recording?.Start ?? default)" DurationSeconds="@(recording?.RecordedSpanSeconds ?? 0)" OnClose="CloseReport" />
+    <div @ref="videoPanel" class="video-float no-print @(videoOpen ? null : "off")">
+        <div class="video-float-bar" data-drag>
+            <button type="button" class="video-float-note @(string.IsNullOrEmpty(videoNote) ? "off" : null)" data-note title="@(videoCanAsk ? "Изменить стыковку" : null)" disabled="@(!videoCanAsk)" @onclick="ReopenVideoAsk">@videoNote</button>
+            <span class="video-float-grip"></span>
+            <label class="video-float-file"><span data-pick>Выбрать файл</span><input data-file type="file" accept="video/mp4,video/*,.mp4" /></label>
+            <button type="button" data-close @onclick="HideVideo" aria-label="Закрыть">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" /></svg>
+            </button>
+        </div>
+        <div class="video-float-stage">
+            <video data-picture playsinline></video>
+            <button type="button" class="video-float-play" data-play aria-label="Воспроизвести">
+                <svg class="when-paused" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5v11l9-5.5z" /></svg>
+                <svg class="when-playing" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 6h3v12h-3zM13.5 6h3v12h-3z" /></svg>
+            </button>
+            <div class="video-float-controls" data-controls>
+                <button type="button" data-toggle aria-label="Воспроизвести">
+                    <svg class="when-paused" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5v11l9-5.5z" /></svg>
+                    <svg class="when-playing" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 6h3v12h-3zM13.5 6h3v12h-3z" /></svg>
+                </button>
+                <span data-now>0:00</span>
+                <input data-scrub type="range" min="0" max="1000" step="1" value="0" />
+                <button type="button" data-mute aria-label="Звук">
+                    <svg class="when-sound" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10h3.2L11 6.5v11L7.2 14H4z" /><path d="M15 9.2a3.6 3.6 0 0 1 0 5.6M17.4 7a6.2 6.2 0 0 1 0 10" /></svg>
+                    <svg class="when-muted" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10h3.2L11 6.5v11L7.2 14H4z" /><path d="M16 10l4 4M20 10l-4 4" /></svg>
+                </button>
+                <button type="button" data-full aria-label="На весь экран">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4" /></svg>
+                </button>
+            </div>
+            <p data-empty>Выберите файл</p>
+            @if (videoAsk)
+            {
+                <div class="video-float-ask">
+                    <div class="video-float-ask-text">@videoAskText</div>
+                    <div class="video-float-ask-actions">
+                        <button type="button" @onclick="() => AlignVideo(AlignStart)">С начала</button>
+                        <button type="button" @onclick="() => AlignVideo(AlignEnd)">С конца</button>
+                        <button type="button" @onclick="() => AlignVideo(AlignMiddle)">По середине</button>
+                    </div>
+                </div>
+            }
+        </div>
+        <i data-resize-left aria-hidden="true"></i>
+        <i data-resize aria-hidden="true"></i>
+    </div>
 </div>

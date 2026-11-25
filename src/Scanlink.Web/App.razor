@@ -7,44 +7,85 @@
 }
 else if (inviteToken is not null)
 {
-    <InviteAccept Token="@inviteToken" />
+    <div class="shell">
+        <SiteBar />
+        <InviteAccept Token="@inviteToken" />
+    </div>
 }
 else if (registering)
 {
-    <ClientRegister OnEntered="Enter" OnCancel="StopRegister" />
+    <div class="shell">
+        <SiteBar />
+        <ClientRegister OnEntered="Enter" OnCancel="StopRegister" />
+    </div>
 }
 else if (inside && client)
 {
-    <ClientHome Name="@displayName" />
+    <div class="shell">
+        <SiteBar Who="@displayName" SignedIn="true" OnLeave="Leave" />
+        <ClientHome Name="@displayName" />
+    </div>
+}
+else if (inside && sender)
+{
+    <div class="shell">
+        <SiteBar Who="@displayName" SignedIn="true" OnLeave="Leave" />
+        <SenderHome Name="@displayName" />
+    </div>
+}
+else if (inside && doctor)
+{
+    <div class="shell">
+        <SiteBar Who="@Who" SignedIn="true" OnLeave="Leave" />
+        <div class="work">
+            <nav class="nav no-print">
+                <button type="button" class="@(place == "tape" ? "on" : null)" @onclick="ShowTape">Лента</button>
+                <button type="button" class="@(place == "requests" ? "on" : null)" @onclick="ShowRequests">Запросы</button>
+                <button type="button" class="@(place == "invites" ? "on" : null)" @onclick="ShowInvites">Приглашения</button>
+            </nav>
+            <div class="work-main">
+                <div class="@(place == "tape" ? "fit" : "away")">
+                    <Viewer StudyId="@studyId" StudyToken="studyToken" OnLeaveStudy="LeaveStudy" />
+                </div>
+                <div class="@(place == "tape" ? "away" : "fit")">
+                    <Cabinet Section="@place" ListToken="listToken" OnView="OpenStudy" />
+                </div>
+            </div>
+        </div>
+    </div>
 }
 else if (inside)
 {
-    <Viewer OfferCabinet="doctor" StudyId="@studyId" StudyToken="studyToken" OnCabinet="ShowCabinet" OnLeaveStudy="LeaveStudy" />
-    @if (cabinet)
-    {
-        <div class="cabinet-layer">
-            <Cabinet OnTrace="ShowTrace" OnView="OpenStudy" />
-        </div>
-    }
+    <div class="shell">
+        <SiteBar Who="@Who" SignedIn="true" OnLeave="Leave" />
+        <Viewer StudyId="@studyId" StudyToken="studyToken" OnLeaveStudy="LeaveStudy" />
+    </div>
 }
 else
 {
-    <LoginDoor OnEntered="Enter" OnRegister="StartRegister" />
+    <div class="shell">
+        <SiteBar />
+        <LoginDoor OnEntered="Enter" OnRegister="StartRegister" />
+    </div>
 }
 
 @code {
     private bool ready;
     private bool inside;
     private bool registering;
-    private bool cabinet;
     private string? role;
+    private string login = "";
     private string displayName = "";
     private string? inviteToken;
     private string? studyId;
     private int studyToken;
+    private int listToken = 1;
+    private string place = "requests";
 
     private bool doctor => role == "doctor";
     private bool client => role == "client";
+    private bool sender => role == "sender";
+    private string Who => string.IsNullOrWhiteSpace(displayName) ? login : displayName;
 
     protected override async Task OnInitializedAsync()
     {
@@ -66,26 +107,39 @@ else
         var who = await Door.Current();
         inside = who is not null;
         role = who?.Role;
+        login = who?.Login ?? "";
         displayName = who?.Name ?? "";
-        cabinet = false;
         inviteToken = null;
         registering = false;
+        place = "requests";
     }
 
     private void StartRegister() => registering = true;
 
     private void StopRegister() => registering = false;
 
-    private void ShowCabinet() => cabinet = true;
+    private void ShowTape() => place = "tape";
 
-    private void ShowTrace() => cabinet = false;
+    private void ShowRequests()
+    {
+        place = "requests";
+        listToken++;
+    }
+
+    private void ShowInvites() => place = "invites";
 
     private void OpenStudy(string id)
     {
         studyId = id;
         studyToken++;
-        cabinet = false;
+        place = "tape";
     }
 
     private void LeaveStudy() => studyId = null;
+
+    private async Task Leave()
+    {
+        await Door.SignOut();
+        Navigation.NavigateTo("/", forceLoad: true);
+    }
 }

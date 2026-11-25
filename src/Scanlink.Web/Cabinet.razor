@@ -1,11 +1,47 @@
 @inject DoorClient Door
-@inject NavigationManager Navigation
 @inject IJSRuntime Js
 
-<div class="door">
-    <div class="door-card wide">
-        <h1>Кабинет</h1>
-        <h2>Запросы</h2>
+<div class="pane">
+    @if (Section == "invites")
+    {
+        <h1>Приглашения</h1>
+        <section class="invite-block">
+            <h2>Врач на расшифровку</h2>
+            <p>Ссылка пускает одного врача: он задаёт свой логин и пароль, открывает ленту и не может приглашать сам.</p>
+            <p>Ссылка повторяет адрес этой страницы. Коллеге она подойдёт, если кабинет открыт по тому же адресу, что и у него.</p>
+            <button class="button" type="button" @onclick="Create" disabled="@busy">Создать ссылку</button>
+            @if (link is not null)
+            {
+                <label>
+                    Ссылка
+                    <textarea readonly rows="3">@link</textarea>
+                </label>
+                <button class="button ghost" type="button" @onclick="CopyReader">@(copied == "reader" ? "Скопировано" : "Скопировать")</button>
+                <p>Действует 7 дней и один раз.</p>
+            }
+        </section>
+        <section class="invite-block">
+            <h2>Кто присылает исследования</h2>
+            <p>Ссылка для клиники или для одного врача. Человек напишет, как подписывать исследования, задаст логин и пароль.</p>
+            <button class="button" type="button" @onclick="CreateSending" disabled="@busy">Пригласить на отправку исследований</button>
+            @if (sendingLink is not null)
+            {
+                <label>
+                    Ссылка
+                    <textarea readonly rows="3">@sendingLink</textarea>
+                </label>
+                <button class="button ghost" type="button" @onclick="CopySending">@(copied == "sending" ? "Скопировано" : "Скопировать")</button>
+                <p>Действует 7 дней и один раз.</p>
+            }
+        </section>
+        @if (message is not null)
+        {
+            <p class="error">@message</p>
+        }
+    }
+    else
+    {
+        <h1>Запросы</h1>
         @if (studies is null)
         {
             <p>Список запросов не открылся.</p>
@@ -21,6 +57,10 @@
                 {
                     <li>
                         <strong>@item.ClientName</strong>
+                        @if (!string.IsNullOrWhiteSpace(item.SenderName))
+                        {
+                            <span>от @item.SenderName</span>
+                        }
                         <span>@item.FileName</span>
                         <span>@When(item.RequestedAt)</span>
                         <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
@@ -37,79 +77,74 @@
                 }
             </ul>
         }
-        <h2>Приглашение врача</h2>
-        <p>Ссылка пускает одного врача: он задаёт свой логин и пароль, открывает ленту и не может приглашать сам.</p>
-        <p>Ссылка повторяет адрес этой страницы. Коллеге она подойдёт, если кабинет открыт по тому же адресу, что и у него.</p>
-        <button class="button" type="button" @onclick="Create" disabled="@busy">Создать ссылку</button>
-        @if (link is not null)
-        {
-            <label>
-                Ссылка
-                <textarea readonly rows="3">@link</textarea>
-            </label>
-            <button class="button ghost" type="button" @onclick="Copy">@(copied ? "Скопировано" : "Скопировать")</button>
-            <p>Действует 7 дней и один раз.</p>
-        }
-        @if (message is not null)
-        {
-            <p class="error">@message</p>
-        }
-        <div class="door-actions">
-            <button class="button ghost" type="button" @onclick="OnTrace">К ленте</button>
-            <button class="button ghost" type="button" @onclick="Leave">Выйти</button>
-        </div>
-    </div>
+    }
 </div>
 
 @code {
     [Parameter]
-    public EventCallback OnTrace { get; set; }
+    public string Section { get; set; } = "requests";
+
+    [Parameter]
+    public int ListToken { get; set; }
 
     [Parameter]
     public EventCallback<string> OnView { get; set; }
 
     private IReadOnlyList<StudyCard>? studies = [];
     private string? link;
+    private string? sendingLink;
     private string? message;
     private bool busy;
-    private bool copied;
+    private string? copied;
+    private int seenList;
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
-        var list = await Door.Studies();
-        studies = list;
+        if (Section != "requests" || ListToken == seenList)
+            return;
+        seenList = ListToken;
+        studies = await Door.Studies();
     }
 
     private async Task Create()
     {
         busy = true;
         message = null;
-        copied = false;
+        copied = null;
         link = await Door.CreateInvite();
         if (link is null)
             message = "Ссылку создать не удалось.";
         busy = false;
     }
 
-    private async Task Copy()
+    private async Task CreateSending()
     {
-        if (link is null)
+        busy = true;
+        message = null;
+        copied = null;
+        sendingLink = await Door.CreateInvite(sending: true);
+        if (sendingLink is null)
+            message = "Ссылку создать не удалось.";
+        busy = false;
+    }
+
+    private async Task CopyReader() => await Copy(link, "reader");
+
+    private async Task CopySending() => await Copy(sendingLink, "sending");
+
+    private async Task Copy(string? value, string which)
+    {
+        if (value is null)
             return;
         try
         {
-            await Js.InvokeVoidAsync("navigator.clipboard.writeText", link);
-            copied = true;
+            await Js.InvokeVoidAsync("navigator.clipboard.writeText", value);
+            copied = which;
         }
         catch (JSException)
         {
-            copied = false;
+            copied = null;
         }
-    }
-
-    private async Task Leave()
-    {
-        await Door.SignOut();
-        Navigation.NavigateTo("/", forceLoad: true);
     }
 
     private static string When(DateTimeOffset moment) =>

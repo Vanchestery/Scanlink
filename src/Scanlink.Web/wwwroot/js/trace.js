@@ -1,4 +1,373 @@
 let observer = null;
+let videoLagSeconds = 0;
+let videoAligned = false;
+let videoAlignLabel = "";
+let videoGeneration = 0;
+let videoRoot = null;
+let videoPicture = null;
+let videoUrl = null;
+let pendingSeconds = 0;
+let seekPosted = false;
+let videoScrubbing = false;
+let videoDotNet = null;
+
+export function bindVideo(panel, dotnet) {
+    videoRoot = panel;
+    videoDotNet = dotnet;
+    videoPicture = panel.querySelector("[data-picture]");
+    const file = panel.querySelector("[data-file]");
+    const bar = panel.querySelector("[data-drag]");
+    const handle = panel.querySelector("[data-resize]");
+    const handleLeft = panel.querySelector("[data-resize-left]");
+    file.addEventListener("change", () => {
+        const chosen = file.files && file.files[0];
+        file.value = "";
+        if (!chosen) {
+            return;
+        }
+
+        if (videoUrl) {
+            URL.revokeObjectURL(videoUrl);
+        }
+
+        videoUrl = URL.createObjectURL(chosen);
+        videoAligned = false;
+        videoAlignLabel = "";
+        const generation = ++videoGeneration;
+        videoDotNet?.invokeMethodAsync("OnVideoCleared", generation);
+        videoPicture.src = videoUrl;
+        videoPicture.style.display = "block";
+        const empty = panel.querySelector("[data-empty]");
+        if (empty) {
+            empty.style.display = "none";
+        }
+
+        videoPicture.pause();
+        paintVideoChrome();
+        applyVideo();
+    });
+    videoPicture.addEventListener("loadedmetadata", measureVideo);
+    videoPicture.addEventListener("durationchange", measureVideo);
+    videoPicture.addEventListener("play", paintVideoChrome);
+    videoPicture.addEventListener("pause", paintVideoChrome);
+    videoPicture.addEventListener("timeupdate", paintVideoClock);
+    videoPicture.addEventListener("error", () => {
+        const note = panel.querySelector("[data-note]");
+        if (note) {
+            note.classList.remove("off");
+            note.textContent = "Файл не открылся";
+        }
+    });
+    wireVideoControls(panel);
+    dragVideo(bar, panel);
+    scaleVideo(handle, panel, false);
+    scaleVideo(handleLeft, panel, true);
+}
+
+export function setVideoLag(seconds, label) {
+    videoLagSeconds = Number(seconds) || 0;
+    videoAlignLabel = label || "";
+    videoAligned = true;
+    applyVideo();
+}
+
+export function clearVideoLag() {
+    videoAligned = false;
+    videoAlignLabel = "";
+    videoPicture?.pause();
+}
+
+export function playVideo() {
+    if (!videoAligned || !videoPicture || !videoPicture.getAttribute("src")) {
+        return;
+    }
+
+    const started = videoPicture.play();
+    if (started && started.catch) {
+        started.catch(() => {});
+    }
+}
+
+export function pauseVideo() {
+    videoPicture?.pause();
+}
+
+export function seekVideo(eegSeconds) {
+    pendingSeconds = Number(eegSeconds) || 0;
+    if (!videoPicture || seekPosted) {
+        return;
+    }
+
+    seekPosted = true;
+    requestAnimationFrame(() => {
+        seekPosted = false;
+        applyVideo();
+    });
+}
+
+export function closeVideo() {
+    if (videoUrl) {
+        URL.revokeObjectURL(videoUrl);
+        videoUrl = null;
+    }
+
+    if (videoPicture) {
+        videoPicture.pause();
+        videoPicture.removeAttribute("src");
+        videoPicture.load();
+    }
+}
+
+function measureVideo() {
+    if (!videoPicture) {
+        return;
+    }
+
+    const duration = videoPicture.duration;
+    if (!Number.isFinite(duration) || duration <= 0) {
+        return;
+    }
+
+    applyVideo();
+    paintVideoChrome();
+    videoDotNet?.invokeMethodAsync("OnVideoLength", videoGeneration, duration);
+}
+
+function applyVideo() {
+    if (!videoPicture || !videoRoot) {
+        return;
+    }
+
+    if (!videoAligned) {
+        paintVideoClock();
+        return;
+    }
+
+    const raw = pendingSeconds - videoLagSeconds;
+    const duration = Number.isFinite(videoPicture.duration) ? videoPicture.duration : null;
+    let target = Math.max(0, raw);
+    if (duration !== null) {
+        target = Math.min(target, Math.max(0, duration - 0.2));
+    }
+
+    if (videoPicture.getAttribute("src") && videoPicture.readyState >= 1 && !videoScrubbing) {
+        const drift = Math.abs(videoPicture.currentTime - target);
+        const running = !videoPicture.paused && drift < 0.4;
+        if (!running && drift > 0.03) {
+            videoPicture.currentTime = target;
+        }
+    }
+
+    paintVideoClock();
+
+    const note = videoRoot.querySelector("[data-note]");
+    if (!note) {
+        return;
+    }
+
+    note.classList.remove("off");
+    note.textContent = videoAlignLabel;
+    if (note.disabled) {
+        note.title = raw < -0.05 ? "Ждёт камеру" : "";
+    } else {
+        note.title = raw < -0.05 ? "Ждёт камеру. Изменить стыковку" : "Изменить стыковку";
+    }
+}
+
+function paintVideoChrome() {
+    if (!videoRoot || !videoPicture) {
+        return;
+    }
+
+    const hasFile = !!videoPicture.getAttribute("src");
+    const play = videoRoot.querySelector("[data-play]");
+    const controls = videoRoot.querySelector("[data-controls]");
+    const toggle = videoRoot.querySelector("[data-toggle]");
+    if (play) {
+        play.style.display = hasFile ? "grid" : "none";
+        play.classList.toggle("is-playing", hasFile && !videoPicture.paused);
+        play.setAttribute("aria-label", videoPicture.paused ? "Воспроизвести" : "Пауза");
+    }
+
+    if (controls) {
+        controls.style.display = hasFile ? "flex" : "none";
+    }
+
+    if (toggle) {
+        toggle.classList.toggle("is-playing", hasFile && !videoPicture.paused);
+        toggle.setAttribute("aria-label", videoPicture.paused ? "Воспроизвести" : "Пауза");
+    }
+}
+
+function paintVideoClock() {
+    if (!videoRoot || !videoPicture) {
+        return;
+    }
+
+    const now = videoRoot.querySelector("[data-now]");
+    const scrub = videoRoot.querySelector("[data-scrub]");
+    const shown = videoPicture.getAttribute("src") ? videoPicture.currentTime : 0;
+    if (now) {
+        now.textContent = clock(shown);
+    }
+
+    if (scrub && !videoScrubbing && Number.isFinite(videoPicture.duration) && videoPicture.duration > 0) {
+        scrub.value = String(Math.round(shown / videoPicture.duration * 1000));
+    }
+}
+
+function wireVideoControls(panel) {
+    const play = panel.querySelector("[data-play]");
+    const toggle = panel.querySelector("[data-toggle]");
+    const scrub = panel.querySelector("[data-scrub]");
+    const mute = panel.querySelector("[data-mute]");
+    const full = panel.querySelector("[data-full]");
+    const stage = panel.querySelector(".video-float-stage");
+    const togglePlay = () => {
+        if (!videoAligned || !videoPicture.getAttribute("src")) {
+            return;
+        }
+
+        const start = videoPicture.paused;
+        if (start) {
+            const started = videoPicture.play();
+            if (started && started.catch) {
+                started.catch(() => {});
+            }
+        } else {
+            videoPicture.pause();
+        }
+
+        videoDotNet?.invokeMethodAsync("OnPlayback", start);
+    };
+    play?.addEventListener("click", togglePlay);
+    toggle?.addEventListener("click", togglePlay);
+    scrub?.addEventListener("pointerdown", () => {
+        videoScrubbing = true;
+    });
+    scrub?.addEventListener("pointerup", () => {
+        videoScrubbing = false;
+    });
+    scrub?.addEventListener("change", () => {
+        videoScrubbing = false;
+    });
+    scrub?.addEventListener("input", () => {
+        if (!videoAligned || !Number.isFinite(videoPicture.duration)) {
+            return;
+        }
+
+        const videoTime = Number(scrub.value) / 1000 * videoPicture.duration;
+        videoPicture.currentTime = videoTime;
+        paintVideoClock();
+        videoDotNet?.invokeMethodAsync("OnVideoScrub", videoTime + videoLagSeconds);
+    });
+    mute?.addEventListener("click", () => {
+        videoPicture.muted = !videoPicture.muted;
+        mute.classList.toggle("is-muted", videoPicture.muted);
+        mute.setAttribute("aria-label", videoPicture.muted ? "Включить звук" : "Выключить звук");
+    });
+    full?.addEventListener("click", () => {
+        if (document.fullscreenElement) {
+            document.exitFullscreen();
+        } else {
+            stage?.requestFullscreen();
+        }
+    });
+}
+
+function clock(seconds) {
+    const whole = Math.max(0, Math.floor(seconds));
+    return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+}
+
+function dragVideo(bar, panel) {
+    let originX = 0;
+    let originY = 0;
+    let originLeft = 0;
+    let originTop = 0;
+    bar.addEventListener("pointerdown", (event) => {
+        if (event.target.closest("button, label, input")) {
+            return;
+        }
+
+        const rect = panel.getBoundingClientRect();
+        panel.style.left = rect.left + "px";
+        panel.style.top = rect.top + "px";
+        panel.style.right = "auto";
+        originX = event.clientX;
+        originY = event.clientY;
+        originLeft = rect.left;
+        originTop = rect.top;
+        bar.setPointerCapture(event.pointerId);
+    });
+    bar.addEventListener("pointermove", (event) => {
+        if (!bar.hasPointerCapture(event.pointerId)) {
+            return;
+        }
+
+        const left = originLeft + event.clientX - originX;
+        const top = originTop + event.clientY - originY;
+        panel.style.left = Math.max(8, Math.min(left, window.innerWidth - 80)) + "px";
+        panel.style.top = Math.max(8, Math.min(top, window.innerHeight - 40)) + "px";
+    });
+}
+
+function scaleVideo(handle, panel, fromLeft) {
+    if (!handle) {
+        return;
+    }
+
+    let originX = 0;
+    let originY = 0;
+    let originWidth = 0;
+    let originHeight = 0;
+    let originLeft = 0;
+    handle.addEventListener("pointerdown", (event) => {
+        event.stopPropagation();
+        const rect = panel.getBoundingClientRect();
+        originX = event.clientX;
+        originY = event.clientY;
+        originWidth = rect.width;
+        originHeight = rect.height;
+        originLeft = rect.left;
+        if (fromLeft) {
+            panel.style.left = rect.left + "px";
+            panel.style.right = "auto";
+        }
+
+        handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener("pointermove", (event) => {
+        if (!handle.hasPointerCapture(event.pointerId)) {
+            return;
+        }
+
+        const height = Math.max(150, Math.min(originHeight + event.clientY - originY, window.innerHeight - panel.offsetTop - 8));
+        if (fromLeft) {
+            const dx = event.clientX - originX;
+            let width = originWidth - dx;
+            let left = originLeft + dx;
+            if (width < 220) {
+                width = 220;
+                left = originLeft + originWidth - 220;
+            }
+
+            if (left < 8) {
+                width -= 8 - left;
+                left = 8;
+            }
+
+            panel.style.left = left + "px";
+            panel.style.width = Math.max(220, width) + "px";
+        } else {
+            const width = Math.max(220, Math.min(originWidth + event.clientX - originX, window.innerWidth - panel.offsetLeft - 8));
+            panel.style.width = width + "px";
+        }
+
+        panel.style.height = height + "px";
+    });
+}
+
 
 export function watch(element, dotnet) {
     if (observer) {

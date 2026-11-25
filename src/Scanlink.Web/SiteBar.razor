@@ -1,0 +1,22 @@
+<header class="site no-print">
+    <strong>Scanlink</strong>
+    @if (SignedIn)
+    {
+        @if (!string.IsNullOrWhiteSpace(Who))
+        {
+            <span class="site-who">@Who</span>
+        }
+        <button type="button" class="button ghost" @onclick="OnLeave">Выйти</button>
+    }
+</header>
+
+@code {
+    [Parameter]
+    public string Who { get; set; } = "";
+
+    [Parameter]
+    public bool SignedIn { get; set; }
+
+    [Parameter]
+    public EventCallback OnLeave { get; set; }
+}

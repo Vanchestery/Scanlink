@@ -73,9 +73,10 @@ public sealed class PracticeStore
         }
     }
 
-    public string CreateInvite(DateTimeOffset now)
+    public string CreateInvite(DateTimeOffset now, DoorRole role = DoorRole.Reader)
     {
         var token = ToBase64Url(RandomNumberGenerator.GetBytes(32));
+        var kind = role == DoorRole.Sender ? DoorRole.Sender : DoorRole.Reader;
         lock (gate)
         {
             state.Invites.Add(new Invite
@@ -83,6 +84,7 @@ public sealed class PracticeStore
                 Hash = TokenHash(token),
                 Expires = now.AddDays(InviteDays),
                 Used = false,
+                Role = kind,
             });
             Save(now);
         }
@@ -90,9 +92,21 @@ public sealed class PracticeStore
         return token;
     }
 
-    public InviteAcceptance Accept(string token, string login, string password, DateTimeOffset now, bool seedOwnsLogin)
+    public DoorRole? InviteRole(string token, DateTimeOffset now)
+    {
+        lock (gate)
+        {
+            var invite = FindInvite(token);
+            if (invite is null || invite.Used || invite.Expires <= now)
+                return null;
+            return invite.Role == DoorRole.Sender ? DoorRole.Sender : DoorRole.Reader;
+        }
+    }
+
+    public InviteAcceptance Accept(string token, string login, string password, DateTimeOffset now, bool seedOwnsLogin, string name = "")
     {
         var clean = login.Trim();
+        var cleanName = name.Trim();
         if (!LoginOk(clean))
             return new InviteAcceptance(InviteFault.Shape, null);
         if (password.Length < 8 || password.Length > 128)
@@ -103,6 +117,8 @@ public sealed class PracticeStore
             var invite = FindInvite(token);
             if (invite is null || invite.Used || invite.Expires <= now)
                 return new InviteAcceptance(InviteFault.Invalid, null);
+            if (invite.Role == DoorRole.Sender && !NameOk(cleanName))
+                return new InviteAcceptance(InviteFault.Name, null);
             if (seedOwnsLogin || Find(clean) is not null)
                 return new InviteAcceptance(InviteFault.Taken, null);
 
@@ -110,10 +126,11 @@ public sealed class PracticeStore
             state.Readers.Add(new Reader
             {
                 Login = clean,
+                Name = invite.Role == DoorRole.Sender ? cleanName : "",
                 Salt = Convert.ToBase64String(salt),
                 Hash = Convert.ToBase64String(HashPassword(password, salt, iterations)),
                 Iterations = iterations,
-                Role = DoorRole.Reader,
+                Role = invite.Role == DoorRole.Sender ? DoorRole.Sender : DoorRole.Reader,
             });
             invite.Used = true;
             Save(now);
@@ -307,5 +324,6 @@ public sealed class PracticeStore
         public string Hash { get; set; } = "";
         public DateTimeOffset Expires { get; set; }
         public bool Used { get; set; }
+        public DoorRole Role { get; set; } = DoorRole.Reader;
     }
 }

@@ -9,6 +9,7 @@ public enum DoorRole
     Operator,
     Reader,
     Client,
+    Sender,
 }
 
 public sealed record DoorAccount(string Login, string Password, DoorRole Role, string Name = "");
@@ -96,6 +97,7 @@ public sealed class DoorAccounts
         DoorRole.Doctor => "doctor",
         DoorRole.Operator => "operator",
         DoorRole.Client => "client",
+        DoorRole.Sender => "sender",
         _ => "reader",
     };
 
@@ -105,6 +107,7 @@ public sealed class DoorAccounts
         "operator" => DoorRole.Operator,
         "reader" => DoorRole.Reader,
         "client" => DoorRole.Client,
+        "sender" => DoorRole.Sender,
         _ => null,
     };
 

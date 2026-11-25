@@ -71,11 +71,12 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
-    public async Task<string?> CreateInvite()
+    public async Task<string?> CreateInvite(bool sending = false)
     {
         try
         {
-            using var response = await Send(HttpMethod.Post, "api/invites", null);
+            var path = sending ? "api/invites/sending" : "api/invites";
+            using var response = await Send(HttpMethod.Post, path, null);
             if (!response.IsSuccessStatusCode)
                 return null;
             var body = await response.Content.ReadFromJsonAsync<InviteUrl>();
@@ -87,12 +88,29 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
-    public async Task<InviteOutcome> AcceptInvite(string token, string login, string password)
+    public async Task<string?> InviteKind(string token)
+    {
+        try
+        {
+            var url = "api/invites/" + Uri.EscapeDataString(token);
+            using var response = await Send(HttpMethod.Get, url, null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            var body = await response.Content.ReadFromJsonAsync<InviteKindBody>();
+            return string.IsNullOrWhiteSpace(body?.Role) ? null : body.Role;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<InviteOutcome> AcceptInvite(string token, string login, string password, string? name = null)
     {
         try
         {
             var url = "api/invites/" + Uri.EscapeDataString(token) + "/accept";
-            using var response = await Send(HttpMethod.Post, url, new DoorSignIn(login, password));
+            using var response = await Send(HttpMethod.Post, url, new DoorAccept(login, password, name));
             if (response.IsSuccessStatusCode)
                 return InviteOutcome.Created;
             var error = await response.Content.ReadFromJsonAsync<DoorError>();
@@ -223,11 +241,15 @@ public sealed class DoorClient(HttpClient http)
 
     private sealed record DoorSignIn(string Login, string Password);
 
+    private sealed record DoorAccept(string Login, string Password, string? Name);
+
     private sealed record DoorRegister(string Name, string Login, string Password);
 
     private sealed record DoorConclusion(string Text);
 
     private sealed record InviteUrl(string Url);
+
+    private sealed record InviteKindBody(string? Role);
 
     private sealed record DoorError(string? Error);
 }
@@ -239,6 +261,7 @@ public sealed record StudyCard(
     string Note,
     DateTimeOffset RequestedAt,
     string? Conclusion,
-    DateTimeOffset? ConcludedAt);
+    DateTimeOffset? ConcludedAt,
+    string SenderName = "");
 
 public sealed record StudySend(StudyCard? Card, string? Error);

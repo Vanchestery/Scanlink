@@ -47,6 +47,20 @@ public class PracticeDoorTests
     }
 
     [Fact]
+    public void A_reader_invite_still_opens_the_tape_without_a_signature()
+    {
+        using var door = Open();
+        var token = door.CreateInvite(Now);
+
+        var created = door.AcceptInvite(token, "lera", "password-cabinet-9", Now, "Клиника Сон");
+        var reader = door.Authenticate("lera", "password-cabinet-9");
+
+        Assert.Equal(InviteFault.None, created.Fault);
+        Assert.Equal(DoorRole.Reader, reader?.Role);
+        Assert.Equal("", reader?.Name);
+    }
+
+    [Fact]
     public void A_broken_file_does_not_block_the_door()
     {
         var directory = Path.Combine(Path.GetTempPath(), "scanlink-practice-" + Guid.NewGuid().ToString("N"));
@@ -88,8 +102,8 @@ public class PracticeDoorTests
 
         public string CreateInvite(DateTimeOffset now) => door.CreateInvite(now);
 
-        public InviteAcceptance AcceptInvite(string token, string login, string password, DateTimeOffset now) =>
-            door.AcceptInvite(token, login, password, now);
+        public InviteAcceptance AcceptInvite(string token, string login, string password, DateTimeOffset now, string name = "") =>
+            door.AcceptInvite(token, login, password, now, name);
 
         public DoorAccount? Authenticate(string login, string password) => door.Authenticate(login, password);
 

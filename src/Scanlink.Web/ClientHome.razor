@@ -1,11 +1,7 @@
 @inject DoorClient Door
-@inject NavigationManager Navigation
 
 <div class="client-page">
-    <div class="row">
-        <h1>@(string.IsNullOrWhiteSpace(heading) ? "Запрос" : heading)</h1>
-        <button class="button ghost" type="button" @onclick="Leave">Выйти</button>
-    </div>
+    <h1>@(string.IsNullOrWhiteSpace(heading) ? "Запрос" : heading)</h1>
     <form @onsubmit="Submit" @onsubmit:preventDefault>
         <label class="button file">
             Выбрать файл
@@ -144,12 +140,6 @@
     {
         studies.Clear();
         studies.AddRange(await Door.Studies());
-    }
-
-    private async Task Leave()
-    {
-        await Door.SignOut();
-        Navigation.NavigateTo("/", forceLoad: true);
     }
 
     private static string When(DateTimeOffset moment) =>

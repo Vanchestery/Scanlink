@@ -23,6 +23,7 @@ public class StudyStoreTests
         Assert.Equal("Лена", door.Authenticate("lena", "password-client-9")?.Name);
         Assert.Equal(StudyFault.None, study.Fault);
         Assert.Equal("Лена", doctor[0].ClientName);
+        Assert.Equal("", doctor[0].SenderName);
         Assert.Equal("night.edf", owner[0].FileName);
         Assert.Empty(other);
         Assert.Equal("edf-bytes", System.Text.Encoding.UTF8.GetString(ReadAll(opened!.Value.Stream)));
@@ -44,6 +45,32 @@ public class StudyStoreTests
         Assert.Equal("Иванов Иван Иванович", study.Card!.ClientName);
         Assert.Equal("Иванов Иван Иванович", door.Authenticate("lena", "password-client-9")?.Name);
         Assert.DoesNotContain(door.List("yan", DoorRole.Doctor), card => card.ClientName != "Иванов Иван Иванович");
+    }
+
+    [Fact]
+    public void A_sending_clinic_keeps_its_name_and_the_patient_name_apart()
+    {
+        using var door = Open();
+        var token = door.CreateSendingInvite(Now);
+        var blank = door.AcceptSending(token, "clinic", "password-cabinet-9", "  ");
+        var created = door.AcceptSending(token, "clinic", "password-cabinet-9", "Клиника Сон");
+        using var file = new MemoryStream("edf-bytes"u8.ToArray());
+        var study = door.Submit("clinic", "Иванов Иван", "night.edf", file, "");
+        var doctor = door.List("yan", DoorRole.Doctor);
+        var own = door.List("clinic", DoorRole.Sender);
+        var client = door.List("lena", DoorRole.Client);
+
+        Assert.Equal(InviteFault.Name, blank.Fault);
+        Assert.Equal(InviteFault.None, created.Fault);
+        Assert.Equal(DoorRole.Sender, door.Authenticate("clinic", "password-cabinet-9")?.Role);
+        Assert.Equal("Клиника Сон", door.Authenticate("clinic", "password-cabinet-9")?.Name);
+        Assert.Equal("Иванов Иван", study.Card!.ClientName);
+        Assert.Equal("Клиника Сон", study.Card.SenderName);
+        Assert.Equal("Клиника Сон", doctor[0].SenderName);
+        Assert.Equal("Иванов Иван", own[0].ClientName);
+        Assert.Empty(client);
+        Assert.Null(door.Read(study.Card.Id, "lena", DoorRole.Client));
+        Assert.DoesNotContain("password-cabinet-9", File.ReadAllText(door.AccountsPath));
     }
 
     [Fact]
@@ -100,6 +127,11 @@ public class StudyStoreTests
 
         public StudyResult Submit(string login, string name, string fileName, Stream content, string note) =>
             door.SubmitStudy(login, name, fileName, content, note, Now);
+
+        public string CreateSendingInvite(DateTimeOffset now) => door.CreateInvite(now, DoorRole.Sender);
+
+        public InviteAcceptance AcceptSending(string token, string login, string password, string name) =>
+            door.AcceptInvite(token, login, password, Now, name);
 
         public IReadOnlyList<StudyCard> List(string login, DoorRole role) => door.Studies(login, role);
 

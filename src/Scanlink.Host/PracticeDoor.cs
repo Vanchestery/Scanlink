@@ -26,13 +26,15 @@ public sealed class PracticeDoor
         return store.Match(login, password);
     }
 
-    public string CreateInvite(DateTimeOffset now) => store.CreateInvite(now);
+    public string CreateInvite(DateTimeOffset now, DoorRole role = DoorRole.Reader) => store.CreateInvite(now, role);
 
-    public InviteAcceptance AcceptInvite(string token, string login, string password, DateTimeOffset now)
+    public DoorRole? InviteRole(string token, DateTimeOffset now) => store.InviteRole(token, now);
+
+    public InviteAcceptance AcceptInvite(string token, string login, string password, DateTimeOffset now, string name = "")
     {
         if (!seeds.IsConfigured)
             return new InviteAcceptance(InviteFault.Invalid, null);
-        return store.Accept(token, login, password, now, seeds.HasLogin(login.Trim()));
+        return store.Accept(token, login, password, now, seeds.HasLogin(login.Trim()), name);
     }
 
     public InviteAcceptance RegisterClient(string name, string login, string password, DateTimeOffset now)
@@ -44,8 +46,10 @@ public sealed class PracticeDoor
 
     public StudyResult SubmitStudy(string clientLogin, string clientName, string fileName, Stream content, string note, DateTimeOffset now)
     {
-        var result = studies.Add(clientLogin, clientName, fileName, content, note, now);
-        if (result.Fault == StudyFault.None)
+        var account = store.Named(clientLogin);
+        var senderName = account?.Role == DoorRole.Sender ? account.Name : "";
+        var result = studies.Add(clientLogin, clientName, fileName, content, note, now, senderName);
+        if (result.Fault == StudyFault.None && account?.Role == DoorRole.Client)
             store.RememberName(clientLogin, clientName, now);
         return result;
     }

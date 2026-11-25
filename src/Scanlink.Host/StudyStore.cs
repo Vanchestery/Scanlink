@@ -22,7 +22,8 @@ public sealed record StudyCard(
     string Note,
     DateTimeOffset RequestedAt,
     string? Conclusion,
-    DateTimeOffset? ConcludedAt);
+    DateTimeOffset? ConcludedAt,
+    string SenderName = "");
 
 public sealed record StudyResult(StudyFault Fault, StudyCard? Card);
 
@@ -59,9 +60,10 @@ public sealed class StudyStore
         return new StudyStore(directory, Load(index));
     }
 
-    public StudyResult Add(string clientLogin, string clientName, string fileName, Stream content, string note, DateTimeOffset now)
+    public StudyResult Add(string clientLogin, string clientName, string fileName, Stream content, string note, DateTimeOffset now, string senderName = "")
     {
         var cleanName = clientName.Trim();
+        var cleanSender = senderName.Trim();
         if (!PracticeStore.NameOk(cleanName))
             return new StudyResult(StudyFault.Name, null);
         var cleanNote = note.Trim();
@@ -108,6 +110,7 @@ public sealed class StudyStore
             Stored = stored,
             Note = cleanNote,
             RequestedAt = now,
+            SenderName = cleanSender,
         };
 
         lock (gate)
@@ -124,7 +127,7 @@ public sealed class StudyStore
         lock (gate)
         {
             IEnumerable<Item> items = state.Items;
-            if (role == DoorRole.Client)
+            if (role is DoorRole.Client or DoorRole.Sender)
                 items = items.Where(item => item.ClientLogin.Equals(login, StringComparison.Ordinal));
             else if (role != DoorRole.Doctor)
                 return [];
@@ -146,9 +149,9 @@ public sealed class StudyStore
             item = state.Items.FirstOrDefault(entry => entry.Id.Equals(id, StringComparison.Ordinal));
         if (item is null)
             return null;
-        if (role == DoorRole.Client && !item.ClientLogin.Equals(login, StringComparison.Ordinal))
+        if (role is DoorRole.Client or DoorRole.Sender && !item.ClientLogin.Equals(login, StringComparison.Ordinal))
             return null;
-        if (role != DoorRole.Doctor && role != DoorRole.Client)
+        if (role is not DoorRole.Doctor and not DoorRole.Client and not DoorRole.Sender)
             return null;
 
         var full = Path.Combine(directory, item.Stored);
@@ -225,7 +228,8 @@ public sealed class StudyStore
         item.Note,
         item.RequestedAt,
         item.Conclusion,
-        item.ConcludedAt);
+        item.ConcludedAt,
+        item.SenderName);
 
     private static bool IdOk(string id) =>
         id.Length == 32 && id.All(static letter => letter is >= '0' and <= '9' or >= 'a' and <= 'f');
@@ -258,5 +262,6 @@ public sealed class StudyStore
         public DateTimeOffset RequestedAt { get; set; }
         public string? Conclusion { get; set; }
         public DateTimeOffset? ConcludedAt { get; set; }
+        public string SenderName { get; set; } = "";
     }
 }

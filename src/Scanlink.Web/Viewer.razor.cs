@@ -28,15 +28,6 @@ public partial class Viewer : ComponentBase
     [Inject]
     private DoorClient Door { get; set; } = default!;
 
-    [Inject]
-    private NavigationManager Navigation { get; set; } = default!;
-
-    [Parameter]
-    public bool OfferCabinet { get; set; }
-
-    [Parameter]
-    public EventCallback OnCabinet { get; set; }
-
     [Parameter]
     public string? StudyId { get; set; }
 
@@ -52,6 +43,7 @@ public partial class Viewer : ComponentBase
     private string? conclusionMessage;
     private bool conclusionSent;
     private string studyClientName = "";
+    private string studySenderName = "";
 
     private IJSObjectReference? module;
     private DotNetObjectReference<Viewer>? resizeRef;
@@ -60,6 +52,22 @@ public partial class Viewer : ComponentBase
     private ElementReference canvas;
     private ElementReference timebar;
     private ElementReference rulerCanvas;
+    private ElementReference videoPanel;
+    private bool videoOpen;
+    private bool videoAsk;
+    private bool videoCanAsk;
+    private int? videoMode;
+    private int videoGeneration;
+    private double? videoSeconds;
+    private string videoNote = "";
+    private string videoAskText = "";
+    private const int AlignStart = 0;
+    private const int AlignEnd = 1;
+    private const int AlignMiddle = 2;
+    private bool playing;
+    private int playGeneration;
+    private double playOriginEeg;
+    private long playOriginMs;
     private string? watchedPaperId;
     private EdfRecording? recording;
     private MemoryStream? held;
@@ -213,6 +221,7 @@ public partial class Viewer : ComponentBase
         {
             module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js");
             resizeRef = DotNetObjectReference.Create(this);
+            await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
         }
 
         if (module is null || resizeRef is null || string.IsNullOrEmpty(paper.Id))
@@ -263,6 +272,7 @@ public partial class Viewer : ComponentBase
             conclusion = card?.Conclusion ?? "";
             conclusionSent = card?.Conclusion is not null;
             studyClientName = card?.ClientName ?? "";
+            studySenderName = card?.SenderName ?? "";
             var buffer = new MemoryStream(bytes);
             try
             {
@@ -309,6 +319,137 @@ public partial class Viewer : ComponentBase
             conclusionSent = true;
     }
 
+    private async Task ShowVideo()
+    {
+        videoOpen = true;
+        if (module is not null)
+            await module.InvokeVoidAsync("seekVideo", Clamp(viewStart));
+    }
+
+    private void HideVideo() => videoOpen = false;
+
+    [JSInvokable]
+    public void OnVideoCleared(int generation)
+    {
+        videoGeneration = generation;
+        videoSeconds = null;
+        videoAsk = false;
+        videoCanAsk = false;
+        videoMode = null;
+        videoNote = "";
+        videoAskText = "";
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnVideoLength(int generation, double seconds)
+    {
+        if (generation != videoGeneration || recording is null)
+            return;
+        if (!double.IsFinite(seconds) || seconds <= 0)
+            return;
+        if (videoSeconds is not null && Math.Abs(videoSeconds.Value - seconds) < 0.05)
+            return;
+
+        var previous = videoSeconds;
+        var chosen = videoMode;
+        videoSeconds = seconds;
+        if (previous is not null && chosen is not null && Math.Abs(previous.Value - seconds) < 1)
+        {
+            await ApplyChosen(chosen.Value);
+            return;
+        }
+
+        await ApplyLength();
+    }
+
+    private async Task ReopenVideoAsk()
+    {
+        if (!videoCanAsk || string.IsNullOrEmpty(videoAskText))
+            return;
+        if (playing)
+            await StopPlayback();
+        videoAsk = true;
+    }
+
+    private Task AlignVideo(int mode) => ApplyChosen(mode);
+
+    private async Task ApplyLength()
+    {
+        if (recording is null || videoSeconds is null || module is null)
+            return;
+
+        var diff = recording.RecordedSpanSeconds - videoSeconds.Value;
+        if (Math.Abs(diff) < 1)
+        {
+            videoCanAsk = false;
+            await ApplyChosen(AlignEnd);
+            return;
+        }
+
+        if (playing)
+            await StopPlayback();
+        videoMode = null;
+        videoCanAsk = true;
+        videoAsk = true;
+        var gap = Math.Abs(diff).ToString("0.#", russian);
+        var which = diff > 0 ? "короче" : "длиннее";
+        videoAskText = $"Расхождение в таймингах {gap} с. Ролик {which} сигнала. Как выровнять видео?";
+        videoNote = $"расхождение {gap} с";
+        await module.InvokeVoidAsync("clearVideoLag");
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ApplyChosen(int mode)
+    {
+        if (recording is null || videoSeconds is null || module is null)
+            return;
+
+        videoAsk = false;
+        videoMode = mode;
+        videoNote = AlignLabel(mode);
+        var lag = VideoLag(mode, recording.RecordedSpanSeconds, videoSeconds.Value);
+        await module.InvokeVoidAsync("setVideoLag", lag, videoNote);
+        await module.InvokeVoidAsync("seekVideo", Clamp(viewStart));
+        if (playing)
+            await module.InvokeVoidAsync("playVideo");
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private static string AlignLabel(int mode) => mode switch
+    {
+        AlignStart => "С начала",
+        AlignMiddle => "По середине",
+        _ => "С конца",
+    };
+
+    private static double VideoLag(int mode, double eegSeconds, double pictureSeconds)
+    {
+        var gap = eegSeconds - pictureSeconds;
+        return mode switch
+        {
+            AlignStart => 0,
+            AlignMiddle => gap / 2,
+            _ => gap,
+        };
+    }
+
+    private async Task RealignAfterSwap()
+    {
+        try
+        {
+            if (module is not null)
+                await module.InvokeVoidAsync("pauseVideo");
+            await ApplyLength();
+        }
+        catch (JSException)
+        {
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
     [JSInvokable]
     public async Task OnCanvasResized()
     {
@@ -328,6 +469,7 @@ public partial class Viewer : ComponentBase
     {
         loadGeneration++;
         studyClientName = "";
+        studySenderName = "";
         if (StudyId is not null)
             await OnLeaveStudy.InvokeAsync();
         var file = args.File;
@@ -364,6 +506,7 @@ public partial class Viewer : ComponentBase
     {
         loadGeneration++;
         studyClientName = "";
+        studySenderName = "";
         if (StudyId is not null)
             await OnLeaveStudy.InvokeAsync();
         error = null;
@@ -424,8 +567,84 @@ public partial class Viewer : ComponentBase
     {
         if (!double.TryParse(args.Value?.ToString(), NumberStyles.Float, invariant, out var value))
             return;
+        await StopPlayback();
         viewStart = Clamp(value);
         await DrawCore();
+    }
+
+    private async Task TogglePlayback()
+    {
+        if (playing)
+            await StopPlayback();
+        else
+            await StartPlayback();
+    }
+
+    private Task StartPlayback()
+    {
+        if (playing || recording is null || module is null)
+            return Task.CompletedTask;
+        if (viewStart >= MaxStart - 0.02)
+            viewStart = 0;
+        playing = true;
+        var generation = ++playGeneration;
+        playOriginEeg = viewStart;
+        playOriginMs = Environment.TickCount64;
+        _ = RunPlayback(generation);
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RunPlayback(int generation)
+    {
+        if (module is not null)
+            await module.InvokeVoidAsync("playVideo");
+        while (playing && generation == playGeneration && recording is not null)
+        {
+            var elapsed = (Environment.TickCount64 - playOriginMs) / 1000d;
+            var next = playOriginEeg + elapsed;
+            if (next >= MaxStart)
+            {
+                viewStart = MaxStart;
+                await DrawCore(quiet: true);
+                await StopPlayback();
+                return;
+            }
+
+            viewStart = Clamp(next);
+            await DrawCore(quiet: true);
+            while (drawing && playing && generation == playGeneration)
+                await Task.Delay(20);
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task StopPlayback()
+    {
+        var was = playing;
+        playing = false;
+        playGeneration++;
+        if (was && module is not null)
+            await module.InvokeVoidAsync("pauseVideo");
+        if (was)
+            await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnPlayback(bool start)
+    {
+        if (start)
+            await StartPlayback();
+        else
+            await StopPlayback();
+    }
+
+    [JSInvokable]
+    public async Task OnVideoScrub(double eegSeconds)
+    {
+        await StopPlayback();
+        viewStart = Clamp(eegSeconds);
+        await DrawCore();
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task ToggleRuler()
@@ -435,12 +654,6 @@ public partial class Viewer : ComponentBase
             return;
         ClearMark();
         await DrawCore();
-    }
-
-    private async Task SignOut()
-    {
-        await Door.SignOut();
-        Navigation.NavigateTo("/", forceLoad: true);
     }
 
     private void OpenReport()
@@ -461,6 +674,7 @@ public partial class Viewer : ComponentBase
 
     private async Task PointerDown(PointerEventArgs args)
     {
+        await StopPlayback();
         if (recording is null || module is null)
             return;
         if (rulerOn)
@@ -622,8 +836,11 @@ public partial class Viewer : ComponentBase
         return changed;
     }
 
-    private async Task DrawCore()
+    private async Task DrawCore(bool quiet = false)
     {
+        if (module is not null && recording is not null)
+            await module.InvokeVoidAsync("seekVideo", Clamp(viewStart));
+
         if (drawing)
         {
             drawAgain = true;
@@ -631,7 +848,8 @@ public partial class Viewer : ComponentBase
         }
 
         drawing = true;
-        await SetBusy(true);
+        if (!quiet)
+            await SetBusy(true);
         await Breathe(force: true);
         try
         {
@@ -645,7 +863,8 @@ public partial class Viewer : ComponentBase
         finally
         {
             drawing = false;
-            await SetBusy(false);
+            if (!quiet)
+                await SetBusy(false);
         }
     }
 
@@ -754,6 +973,14 @@ public partial class Viewer : ComponentBase
         held = buffer;
         fileName = name;
         viewStart = 0;
+        playing = false;
+        playGeneration++;
+        if (videoSeconds is not null)
+        {
+            videoMode = null;
+            _ = RealignAfterSwap();
+        }
+
         reportOpen = false;
         reportDraft = new ReportDraft();
         hiddenChannels.Clear();
@@ -866,11 +1093,24 @@ public partial class Viewer : ComponentBase
 
     public async ValueTask DisposeAsync()
     {
+        playing = false;
+        playGeneration++;
         recording?.Dispose();
         held?.Dispose();
-        resizeRef?.Dispose();
         if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("closeVideo");
+            }
+            catch (JSException)
+            {
+            }
+
             await module.DisposeAsync();
+        }
+
+        resizeRef?.Dispose();
     }
 
     private sealed class DrawFrame
