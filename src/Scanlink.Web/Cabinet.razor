@@ -39,6 +39,65 @@
             <p class="error">@message</p>
         }
     }
+    else if (Section == "orgs")
+    {
+        <h1>Организации</h1>
+        <p class="hint">Четыре цены применяются к следующему заключению. Уже начисленная задолженность не пересчитывается.</p>
+        @if (orgs.Count == 0)
+        {
+            <p>Организаций пока нет.</p>
+        }
+        else
+        {
+            <ul class="orgs">
+                @foreach (var org in orgs)
+                {
+                    <li class="org-card">
+                        <div class="org-head">
+                            <h2>@org.Name</h2>
+                            <strong>Задолженность @org.Debt ₽</strong>
+                        </div>
+                        @if (org.Confirmed && !org.Editing)
+                        {
+                            <div class="org-sheet">
+                                <div><span>15–39 мин</span><span>@org.Routine ₽</span></div>
+                                <div><span>1–4 ч</span><span>@org.Day ₽</span></div>
+                                <div><span>6–9 ч</span><span>@org.Night ₽</span></div>
+                                <div><span>Сутки</span><span>@org.Full ₽</span></div>
+                            </div>
+                            <div class="org-actions">
+                                <button class="button ghost" type="button" @onclick="() => org.Editing = true">Изменить ценовой порядок</button>
+                            </div>
+                        }
+                        else
+                        {
+                            @if (!org.Confirmed)
+                            {
+                                <p class="error">Необходимо утвердить цены.</p>
+                            }
+                            <div class="org-fields">
+                                <label>15–39 мин<input type="number" min="1" @bind="org.Routine" /></label>
+                                <label>1–4 ч<input type="number" min="1" @bind="org.Day" /></label>
+                                <label>6–9 ч<input type="number" min="1" @bind="org.Night" /></label>
+                                <label>Сутки<input type="number" min="1" @bind="org.Full" /></label>
+                            </div>
+                            <div class="org-actions">
+                                <button class="button" type="button" @onclick="() => SavePrices(org)" disabled="@org.Busy">Утвердить цены</button>
+                            </div>
+                        }
+                        <div class="org-pay">
+                            <label>Погашение, ₽<input type="number" min="1" @bind="org.Repay" /></label>
+                            <button class="button ghost" type="button" @onclick="() => Repay(org)" disabled="@org.Busy">Погасить</button>
+                        </div>
+                        @if (org.Message is not null)
+                        {
+                            <p>@org.Message</p>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+    }
     else
     {
         <h1>Запросы</h1>
@@ -52,30 +111,127 @@
         }
         else
         {
+            var shown = studies.Where(Shown).ToArray();
+            <div class="request-filters">
+                <button type="button" class="@(requestFilter == "all" ? "on" : null)" @onclick='() => requestFilter = "all"'>Все</button>
+                <button type="button" class="@(requestFilter == "private" ? "on" : null)" @onclick='() => requestFilter = "private"'>Частные</button>
+                <button type="button" class="@(requestFilter == "org" ? "on" : null)" @onclick='() => requestFilter = "org"'>Организации</button>
+                <button type="button" class="@(requestFilter == "wait" ? "on" : null)" @onclick='() => requestFilter = "wait"'>Ждут ответа</button>
+                <button type="button" class="@(requestFilter == "quiet" ? "on" : null)" @onclick='() => requestFilter = "quiet"'>Не требуют ответа</button>
+                <button type="button" class="@(requestFilter == "price" ? "on" : null)" @onclick='() => requestFilter = "price"'>Вне прайса</button>
+            </div>
+            @if (shown.Length == 0)
+            {
+                <p>Таких запросов нет.</p>
+            }
+            else
+            {
             <ul class="requests">
-                @foreach (var item in studies)
+                @foreach (var item in shown)
                 {
+                    var person = string.IsNullOrEmpty(item.SenderName);
+                    var draft = DraftOf(item.Id);
+                    var price = PriceOf(item.Id);
+                    var needsPrice = item.ListRubles is null && item.AgreedRubles is null && string.IsNullOrEmpty(item.Reply) && item.Conclusion is null;
                     <li>
-                        <strong>@item.ClientName</strong>
-                        @if (!string.IsNullOrWhiteSpace(item.SenderName))
+                        <div class="request-head">
+                            <div class="request-text">
+                                <strong>@item.ClientName</strong>
+                                <span>@(person ? "частное лицо" : "от " + item.SenderName)</span>
+                                <span>@item.FileName</span>
+                                <span>@When(item.RequestedAt)</span>
+                                @if (!string.IsNullOrWhiteSpace(item.Reading))
+                                {
+                                    <span>@item.Reading</span>
+                                }
+                                <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
+                                @if (item.ListRubles is int listPrice && string.IsNullOrEmpty(item.Reply))
+                                {
+                                    <span>@(person ? "По прайсу" : "По карточке") @listPrice ₽</span>
+                                }
+                                else if (item.AgreedRubles is int hand && !person && item.Conclusion is null)
+                                {
+                                    <span>Цена @hand ₽</span>
+                                }
+                                @if (item.ChargedRubles is int charged)
+                                {
+                                    <span>В задолженность @charged ₽</span>
+                                }
+                            </div>
+                        </div>
+                        @if (needsPrice)
                         {
-                            <span>от @item.SenderName</span>
+                            <p class="error">Сумму нужно назначить вручную.</p>
                         }
-                        <span>@item.FileName</span>
-                        <span>@When(item.RequestedAt)</span>
-                        <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
                         @if (!string.IsNullOrWhiteSpace(item.Note))
                         {
                             <p>@item.Note</p>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(item.Reply))
+                        {
+                            <p>@item.Reply</p>
                         }
                         @if (item.Conclusion is not null)
                         {
                             <p>@item.Conclusion</p>
                         }
-                        <button class="button" type="button" @onclick="() => OnView.InvokeAsync(item.Id)">Просмотр</button>
+                        <div class="request-actions">
+                            @if (person && string.IsNullOrEmpty(item.Reply))
+                            {
+                                <button class="button ghost @(draft.Open ? "on" : null)" type="button" @onclick="() => OpenReply(item)">Ответить</button>
+                            }
+                            else if (person)
+                            {
+                                <button class="button answered" type="button" disabled>Ответ ✓</button>
+                            }
+                            @if (!person && needsPrice)
+                            {
+                                <button class="button ghost @(price.Open ? "on" : null)" type="button" @onclick="() => OpenPrice(item)">Назначить цену</button>
+                            }
+                            <button class="button" type="button" @onclick="() => OnView.InvokeAsync(item.Id)">Просмотр</button>
+                        </div>
+                        @if (person && string.IsNullOrEmpty(item.Reply) && draft.Open)
+                        {
+                            <div class="reply-form">
+                                <span class="reply-label">Срок</span>
+                                <div class="choice">
+                                    <button type="button" class="@(draft.Wait == 30 ? "on" : null)" @onclick="() => Pick(item.Id, 30)">30 минут</button>
+                                    <button type="button" class="@(draft.Wait == 60 ? "on" : null)" @onclick="() => Pick(item.Id, 60)">1 час</button>
+                                    <button type="button" class="@(draft.Wait == 120 ? "on" : null)" @onclick="() => Pick(item.Id, 120)">2 часа</button>
+                                    <button type="button" class="@(draft.Wait == 180 ? "on" : null)" @onclick="() => Pick(item.Id, 180)">3 часа</button>
+                                    <button type="button" class="@(draft.Other ? "on" : null)" @onclick="() => PickOther(item.Id)">Другое</button>
+                                </div>
+                                @if (draft.Other)
+                                {
+                                    <label>Часы<input type="number" min="1" max="48" @bind="draft.Hours" /></label>
+                                }
+                                <label>Стоимость, ₽<input type="number" min="1" @bind="draft.Money" /></label>
+                                @if (item.ListRubles is int suggested)
+                                {
+                                    <p class="hint">По прайсу @suggested ₽. Сумму можно изменить.</p>
+                                }
+                                <button class="button" type="button" @onclick="() => Accept(item)" disabled="@draft.Busy">Подтвердить</button>
+                                @if (draft.Message is not null)
+                                {
+                                    <p class="error">@draft.Message</p>
+                                }
+                            </div>
+                        }
+                        @if (!person && needsPrice && price.Open)
+                        {
+                            <div class="reply-form">
+                                <label>Стоимость, ₽<input type="number" min="1" @bind="price.Money" /></label>
+                                <button class="button" type="button" @onclick="() => SaveHandPrice(item)" disabled="@price.Busy">Записать цену</button>
+                                @if (price.Message is not null)
+                                {
+                                    <p>@price.Message</p>
+                                }
+                            </div>
+                        }
                     </li>
                 }
             </ul>
+            }
         }
     }
 </div>
@@ -91,19 +247,207 @@
     public EventCallback<string> OnView { get; set; }
 
     private IReadOnlyList<StudyCard>? studies = [];
+    private List<OrgForm> orgs = [];
+    private readonly Dictionary<string, Draft> drafts = [];
+    private readonly Dictionary<string, Draft> prices = [];
     private string? link;
     private string? sendingLink;
     private string? message;
     private bool busy;
     private string? copied;
+    private string requestFilter = "all";
     private int seenList;
+    private string? seenSection;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (Section != "requests" || ListToken == seenList)
+        if (Section is not ("requests" or "orgs"))
+            return;
+        if (ListToken == seenList && Section == seenSection)
             return;
         seenList = ListToken;
-        studies = await Door.Studies();
+        seenSection = Section;
+        if (Section == "orgs")
+            await LoadOrgs();
+        else
+            studies = await Door.Studies();
+    }
+
+    private async Task LoadOrgs()
+    {
+        orgs = (await Door.Organizations()).Select(item => new OrgForm
+        {
+            Login = item.Login,
+            Name = item.Name,
+            Debt = item.Debt,
+            Routine = item.Routine,
+            Day = item.Day,
+            Night = item.Night,
+            Full = item.Full,
+            Confirmed = item.Confirmed,
+        }).ToList();
+    }
+
+    private Draft DraftOf(string id)
+    {
+        if (!drafts.TryGetValue(id, out var draft))
+            drafts[id] = draft = new Draft();
+        return draft;
+    }
+
+    private Draft PriceOf(string id)
+    {
+        if (!prices.TryGetValue(id, out var draft))
+            prices[id] = draft = new Draft();
+        return draft;
+    }
+
+    private void OpenReply(StudyCard item)
+    {
+        var draft = DraftOf(item.Id);
+        draft.Open = !draft.Open;
+        draft.Message = null;
+        if (draft.Open && draft.Money is null)
+            draft.Money = item.ListRubles;
+    }
+
+    private void OpenPrice(StudyCard item)
+    {
+        var draft = PriceOf(item.Id);
+        draft.Open = !draft.Open;
+        draft.Message = null;
+    }
+
+    private void Pick(string id, int minutes)
+    {
+        var draft = DraftOf(id);
+        draft.Wait = minutes;
+        draft.Other = false;
+        draft.Message = null;
+    }
+
+    private void PickOther(string id)
+    {
+        var draft = DraftOf(id);
+        draft.Wait = null;
+        draft.Other = true;
+        draft.Message = null;
+    }
+
+    private async Task Accept(StudyCard item)
+    {
+        var draft = DraftOf(item.Id);
+        if (draft.Other && draft.Hours is < 1 or > 48)
+        {
+            draft.Message = "Напишите число часов от 1 до 48.";
+            return;
+        }
+
+        var wait = draft.Other ? draft.Hours * 60 : draft.Wait;
+        if (wait is null)
+        {
+            draft.Message = "Выберите срок.";
+            return;
+        }
+
+        var rubles = draft.Money ?? item.ListRubles ?? 0;
+        if (rubles < 1)
+        {
+            draft.Message = "Напишите стоимость.";
+            return;
+        }
+
+        draft.Busy = true;
+        draft.Message = null;
+        var fault = await Door.Accept(item.Id, rubles, wait.Value);
+        draft.Busy = false;
+        if (fault is null)
+        {
+            studies = await Door.Studies();
+            return;
+        }
+
+        draft.Message = fault switch
+        {
+            "price" => "Напишите стоимость.",
+            "wait" => "Выберите срок.",
+            "closed" => "Срок уже записан.",
+            "offline" => "Нет связи с дверью.",
+            _ => "Подтвердить не удалось.",
+        };
+    }
+
+    private async Task SaveHandPrice(StudyCard item)
+    {
+        var draft = PriceOf(item.Id);
+        if (draft.Money is null or < 1)
+        {
+            draft.Message = "Напишите стоимость.";
+            return;
+        }
+
+        draft.Busy = true;
+        draft.Message = null;
+        var fault = await Door.SetPrice(item.Id, draft.Money.Value);
+        draft.Busy = false;
+        if (fault is null)
+        {
+            draft.Message = "Цена записана.";
+            studies = await Door.Studies();
+            return;
+        }
+
+        draft.Message = fault switch
+        {
+            "price" => "Для этой длины цена уже есть в карточке.",
+            "closed" => "Заключение уже отправлено.",
+            "offline" => "Нет связи с дверью.",
+            _ => "Цену записать не удалось.",
+        };
+    }
+
+    private async Task SavePrices(OrgForm org)
+    {
+        org.Busy = true;
+        org.Message = null;
+        var fault = await Door.SavePrices(org.Login, org.Routine, org.Day, org.Night, org.Full);
+        org.Busy = false;
+        if (fault is null)
+        {
+            org.Confirmed = true;
+            org.Editing = false;
+            org.Message = null;
+            return;
+        }
+
+        org.Message = fault == "offline" ? "Нет связи с дверью." : "Цены не записались.";
+    }
+
+    private async Task Repay(OrgForm org)
+    {
+        if (org.Repay < 1)
+        {
+            org.Message = "Напишите сумму погашения.";
+            return;
+        }
+
+        org.Busy = true;
+        org.Message = null;
+        var fault = await Door.Repay(org.Login, org.Repay);
+        org.Busy = false;
+        if (fault is null)
+        {
+            org.Repay = 0;
+            await LoadOrgs();
+            return;
+        }
+
+        org.Message = fault switch
+        {
+            "amount" => "Сумма больше задолженности.",
+            "offline" => "Нет связи с дверью.",
+            _ => "Погашение не записалось.",
+        };
     }
 
     private async Task Create()
@@ -147,6 +491,51 @@
         }
     }
 
+    private static bool Shown(StudyCard item, string filter)
+    {
+        var person = string.IsNullOrEmpty(item.SenderName);
+        var answered = !string.IsNullOrEmpty(item.Reply);
+        var outside = item.ListRubles is null && item.AgreedRubles is null && !answered && item.Conclusion is null;
+        return filter switch
+        {
+            "private" => person,
+            "org" => !person,
+            "wait" => person && !answered,
+            "quiet" => !person || answered,
+            "price" => outside,
+            _ => true,
+        };
+    }
+
+    private bool Shown(StudyCard item) => Shown(item, requestFilter);
+
     private static string When(DateTimeOffset moment) =>
         moment.ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+
+    private sealed class Draft
+    {
+        public int? Wait { get; set; }
+        public bool Other { get; set; }
+        public int Hours { get; set; } = 4;
+        public int? Money { get; set; }
+        public string? Message { get; set; }
+        public bool Busy { get; set; }
+        public bool Open { get; set; }
+    }
+
+    private sealed class OrgForm
+    {
+        public string Login { get; set; } = "";
+        public string Name { get; set; } = "";
+        public int Debt { get; set; }
+        public int Routine { get; set; }
+        public int Day { get; set; }
+        public int Night { get; set; }
+        public int Full { get; set; }
+        public int Repay { get; set; }
+        public bool Confirmed { get; set; }
+        public bool Editing { get; set; }
+        public string? Message { get; set; }
+        public bool Busy { get; set; }
+    }
 }

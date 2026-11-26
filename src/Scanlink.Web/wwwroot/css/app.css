@@ -168,7 +168,11 @@ html, body {
 }
 
 .requests li .button {
-    margin-left: auto;
+    margin-left: 0;
+}
+
+.button.ghost.on {
+    background: #e7f0fa;
 }
 
 .tool {
@@ -329,25 +333,228 @@ header {
     font: inherit;
 }
 
+.request-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 12px;
+}
+
+.request-filters button {
+    border: 1px solid #c5d0dc;
+    background: #f4f7fb;
+    color: #1c2834;
+    border-radius: 4px;
+    padding: 4px 10px;
+    font: inherit;
+    cursor: pointer;
+}
+
+.request-filters button.on {
+    background: #e5f3ee;
+    border-color: #b7d7cb;
+    color: #1d6b52;
+}
+
 .requests {
     list-style: none;
-    margin: 16px 0 0;
+    margin: 8px 0 0;
     padding: 0;
 }
 
 .requests li {
+    display: block;
+    border-top: 1px solid #d5dde6;
+    padding: 12px 0;
+}
+
+.request-head {
+    display: block;
+}
+
+.request-text {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px 12px;
+    gap: 6px 12px;
     align-items: baseline;
-    border-top: 1px solid #d5dde6;
-    padding: 10px 0;
+    min-width: 0;
+}
+
+.request-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-start;
+    margin-top: 10px;
+}
+
+.button.answered:disabled {
+    background: #e5f3ee;
+    border-color: #b7d7cb;
+    color: #1d6b52;
+    opacity: 1;
+    cursor: default;
 }
 
 .requests li p {
     flex-basis: 100%;
     margin: 0;
     white-space: pre-wrap;
+}
+
+.requests li .choice,
+.orgs li p {
+    flex-basis: 100%;
+}
+
+.choice {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: end;
+}
+
+.choice button,
+.org-prices button {
+    font: inherit;
+}
+
+.choice button:not(.button) {
+    border: 1px solid #c5d0dc;
+    background: #f4f7fb;
+    color: #1c2834;
+    border-radius: 4px;
+    padding: 4px 10px;
+    cursor: pointer;
+}
+
+.choice button:not(.button).on {
+    background: #e5f3ee;
+    border-color: #b7d7cb;
+    color: #1d6b52;
+}
+
+.choice label,
+.org-prices label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+}
+
+.choice input,
+.org-prices input {
+    width: 6.5rem;
+    box-sizing: border-box;
+    border: 1px solid #c5d0dc;
+    border-radius: 4px;
+    padding: 4px 8px;
+    font: inherit;
+}
+
+.reply-form {
+    margin-top: 12px;
+    padding: 14px;
+    max-width: 36rem;
+    background: #f7f9fb;
+    border: 1px solid #d5dde6;
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.reply-label {
+    font-size: 13px;
+    color: #3d4a5c;
+}
+
+.reply-form label,
+.org-card label,
+.org-pay label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    color: #3d4a5c;
+}
+
+.reply-form input,
+.org-card input {
+    width: 8rem;
+    box-sizing: border-box;
+    border: 1px solid #c5d0dc;
+    border-radius: 4px;
+    padding: 6px 8px;
+    font: inherit;
+    background: white;
+}
+
+.reply-form .hint,
+.reply-form .error,
+.pane > .hint {
+    margin: 0;
+}
+
+.orgs {
+    list-style: none;
+    margin: 16px 0 0;
+    padding: 0;
+}
+
+.org-card {
+    max-width: 40rem;
+    border: 1px solid #d5dde6;
+    border-radius: 8px;
+    padding: 16px;
+    margin: 0 0 14px;
+}
+
+.org-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    align-items: baseline;
+}
+
+.org-head h2 {
+    margin: 0;
+}
+
+.org-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+    gap: 12px 16px;
+    margin-top: 14px;
+}
+
+.org-card .org-fields input {
+    width: 100%;
+}
+
+.org-sheet {
+    margin-top: 14px;
+    max-width: 16rem;
+    color: #6b7785;
+    display: grid;
+    gap: 4px;
+}
+
+.org-sheet div {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.org-actions,
+.org-pay {
+    margin-top: 14px;
+}
+
+.org-pay {
+    display: flex;
+    gap: 8px;
+    align-items: end;
 }
 
 .study-box {

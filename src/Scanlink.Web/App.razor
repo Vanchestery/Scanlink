@@ -41,6 +41,7 @@ else if (inside && doctor)
             <nav class="nav no-print">
                 <button type="button" class="@(place == "tape" ? "on" : null)" @onclick="ShowTape">Лента</button>
                 <button type="button" class="@(place == "requests" ? "on" : null)" @onclick="ShowRequests">Запросы</button>
+                <button type="button" class="@(place == "orgs" ? "on" : null)" @onclick="ShowOrgs">Организации</button>
                 <button type="button" class="@(place == "invites" ? "on" : null)" @onclick="ShowInvites">Приглашения</button>
             </nav>
             <div class="work-main">
@@ -123,6 +124,12 @@ else
     private void ShowRequests()
     {
         place = "requests";
+        listToken++;
+    }
+
+    private void ShowOrgs()
+    {
+        place = "orgs";
         listToken++;
     }
 

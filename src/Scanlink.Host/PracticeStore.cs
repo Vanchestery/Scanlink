@@ -16,6 +16,10 @@ public enum InviteFault
 
 public sealed record InviteAcceptance(InviteFault Fault, string? Login);
 
+public sealed record SenderPrice(string Login, string Name, int Routine, int Day, int Night, int Full, int Repaid, bool Confirmed = false);
+
+public sealed record OrganizationAccount(string Login, string Name, int Debt, int Routine, int Day, int Night, int Full, bool Confirmed = false);
+
 /// <summary>
 /// Приглашённые врачи и одноразовые ссылки. Пароль на диск пишется только как хеш.
 /// Файл лежит вне репозитория.
@@ -123,14 +127,16 @@ public sealed class PracticeStore
                 return new InviteAcceptance(InviteFault.Taken, null);
 
             var salt = RandomNumberGenerator.GetBytes(16);
+            var sender = invite.Role == DoorRole.Sender;
             state.Readers.Add(new Reader
             {
                 Login = clean,
-                Name = invite.Role == DoorRole.Sender ? cleanName : "",
+                Name = sender ? cleanName : "",
                 Salt = Convert.ToBase64String(salt),
                 Hash = Convert.ToBase64String(HashPassword(password, salt, iterations)),
                 Iterations = iterations,
-                Role = invite.Role == DoorRole.Sender ? DoorRole.Sender : DoorRole.Reader,
+                Role = sender ? DoorRole.Sender : DoorRole.Reader,
+                Prices = sender ? new OrgPrices() : null,
             });
             invite.Used = true;
             Save(now);
@@ -239,6 +245,86 @@ public sealed class PracticeStore
         }
     }
 
+    public IReadOnlyList<SenderPrice> SenderPrices()
+    {
+        lock (gate)
+        {
+            var list = new List<SenderPrice>();
+            foreach (var reader in state.Readers)
+            {
+                if (reader.Role != DoorRole.Sender)
+                    continue;
+                var prices = reader.Prices ?? new OrgPrices();
+                var repaid = 0;
+                foreach (var payment in reader.Payments ?? [])
+                    repaid += payment.Rubles;
+                list.Add(new SenderPrice(reader.Login, reader.Name, prices.Routine, prices.Day, prices.Night, prices.Full, repaid, prices.Confirmed));
+            }
+
+            return list;
+        }
+    }
+
+    public int? PriceFor(string login, int minutes)
+    {
+        lock (gate)
+        {
+            var found = Find(login);
+            if (found is null || found.Role != DoorRole.Sender)
+                return null;
+            var prices = found.Prices ?? new OrgPrices();
+            return StudyNotice.Rubles(minutes, prices.Routine, prices.Day, prices.Night, prices.Full);
+        }
+    }
+
+    public int Repaid(string login)
+    {
+        lock (gate)
+        {
+            var found = Find(login);
+            if (found is null)
+                return 0;
+            var sum = 0;
+            foreach (var payment in found.Payments ?? [])
+                sum += payment.Rubles;
+            return sum;
+        }
+    }
+
+    public bool SetPrices(string login, int routine, int day, int night, int full, DateTimeOffset now)
+    {
+        lock (gate)
+        {
+            var found = Find(login);
+            if (found is null || found.Role != DoorRole.Sender)
+                return false;
+            found.Prices = new OrgPrices
+            {
+                Routine = routine,
+                Day = day,
+                Night = night,
+                Full = full,
+                Confirmed = true,
+            };
+            Save(now);
+            return true;
+        }
+    }
+
+    public bool AddPayment(string login, int rubles, DateTimeOffset now)
+    {
+        lock (gate)
+        {
+            var found = Find(login);
+            if (found is null || found.Role != DoorRole.Sender)
+                return false;
+            found.Payments ??= [];
+            found.Payments.Add(new Payment { Rubles = rubles, At = now });
+            Save(now);
+            return true;
+        }
+    }
+
     public DoorAccount? Named(string login)
     {
         lock (gate)
@@ -317,6 +403,23 @@ public sealed class PracticeStore
         public string Salt { get; set; } = "";
         public int Iterations { get; set; }
         public DoorRole Role { get; set; } = DoorRole.Reader;
+        public OrgPrices? Prices { get; set; }
+        public List<Payment> Payments { get; set; } = [];
+    }
+
+    private sealed class OrgPrices
+    {
+        public int Routine { get; set; } = 500;
+        public int Day { get; set; } = 2500;
+        public int Night { get; set; } = 4000;
+        public int Full { get; set; } = 8000;
+        public bool Confirmed { get; set; }
+    }
+
+    private sealed class Payment
+    {
+        public int Rubles { get; set; }
+        public DateTimeOffset At { get; set; }
     }
 
     private sealed class Invite

@@ -13,6 +13,9 @@ public enum StudyFault
     Missing,
     Closed,
     Text,
+    Price,
+    Wait,
+    Amount,
 }
 
 public sealed record StudyCard(
@@ -23,7 +26,28 @@ public sealed record StudyCard(
     DateTimeOffset RequestedAt,
     string? Conclusion,
     DateTimeOffset? ConcludedAt,
-    string SenderName = "");
+    string SenderName = "",
+    int? Minutes = null,
+    int? Channels = null,
+    int? ListRubles = null,
+    int? AgreedRubles = null,
+    int? WaitMinutes = null,
+    int? ChargedRubles = null,
+    string? Reply = null,
+    string? Reading = null);
+
+public sealed record StudyFacts(
+    string Id,
+    string Owner,
+    string SenderName,
+    bool Measured,
+    int? Minutes,
+    int? Channels,
+    int? ListRubles,
+    int? AgreedRubles,
+    int? WaitMinutes,
+    int? ChargedRubles,
+    bool Concluded);
 
 public sealed record StudyResult(StudyFault Fault, StudyCard? Card);
 
@@ -160,7 +184,94 @@ public sealed class StudyStore
         return (File.OpenRead(full), item.FileName);
     }
 
-    public StudyFault Conclude(string id, string text, DateTimeOffset now)
+    public StudyFacts? Facts(string id)
+    {
+        if (!IdOk(id))
+            return null;
+        lock (gate)
+        {
+            var item = Find(id);
+            return item is null ? null : ToFacts(item);
+        }
+    }
+
+    public void Remember(string id, int? minutes, int? channels, int? listRubles)
+    {
+        if (!IdOk(id))
+            return;
+        lock (gate)
+        {
+            var item = Find(id);
+            if (item is null || item.Measured)
+                return;
+            item.Measured = true;
+            item.Minutes = minutes;
+            item.Channels = channels;
+            item.ListRubles = item.SenderName.Length == 0 ? listRubles : null;
+            Save();
+        }
+    }
+
+    public StudyFault Accept(string id, int rubles, int waitMinutes, DateTimeOffset now)
+    {
+        if (!StudyReply.WaitOk(waitMinutes))
+            return StudyFault.Wait;
+        if (rubles is < 1 or > 1_000_000)
+            return StudyFault.Price;
+        if (!IdOk(id))
+            return StudyFault.Missing;
+
+        lock (gate)
+        {
+            var item = Find(id);
+            if (item is null || item.SenderName.Length > 0)
+                return StudyFault.Missing;
+            if (item.AgreedRubles is not null && item.WaitMinutes is not null)
+                return StudyFault.Closed;
+            item.AgreedRubles = rubles;
+            item.WaitMinutes = waitMinutes;
+            item.AcceptedAt = now;
+            Save();
+            return StudyFault.None;
+        }
+    }
+
+    public StudyFault SetAgreed(string id, int rubles)
+    {
+        if (rubles is < 1 or > 1_000_000)
+            return StudyFault.Price;
+        if (!IdOk(id))
+            return StudyFault.Missing;
+
+        lock (gate)
+        {
+            var item = Find(id);
+            if (item is null || item.SenderName.Length == 0)
+                return StudyFault.Missing;
+            if (item.Conclusion is not null)
+                return StudyFault.Closed;
+            item.AgreedRubles = rubles;
+            Save();
+            return StudyFault.None;
+        }
+    }
+
+    public int ChargedTo(string login)
+    {
+        lock (gate)
+        {
+            var sum = 0;
+            foreach (var item in state.Items)
+            {
+                if (item.ClientLogin.Equals(login, StringComparison.Ordinal))
+                    sum += item.ChargedRubles ?? 0;
+            }
+
+            return sum;
+        }
+    }
+
+    public StudyFault Conclude(string id, string text, DateTimeOffset now, int? charge)
     {
         var clean = text.Trim();
         if (clean.Length is < 1 or > 4000)
@@ -170,17 +281,22 @@ public sealed class StudyStore
 
         lock (gate)
         {
-            var item = state.Items.FirstOrDefault(entry => entry.Id.Equals(id, StringComparison.Ordinal));
+            var item = Find(id);
             if (item is null)
                 return StudyFault.Missing;
             if (item.Conclusion is not null)
                 return StudyFault.Closed;
             item.Conclusion = clean;
             item.ConcludedAt = now;
+            if (charge is int rubles)
+                item.ChargedRubles = rubles;
             Save();
             return StudyFault.None;
         }
     }
+
+    private Item? Find(string id) =>
+        state.Items.FirstOrDefault(entry => entry.Id.Equals(id, StringComparison.Ordinal));
 
     private static long CopyLimited(Stream content, string full)
     {
@@ -221,15 +337,50 @@ public sealed class StudyStore
         }
     }
 
-    private static StudyCard ToCard(Item item) => new(
+    private static StudyCard ToCard(Item item)
+    {
+        var reply = item.SenderName.Length == 0 && item.AgreedRubles is int money && item.WaitMinutes is int wait
+            ? StudyReply.Sentence(wait, money)
+            : null;
+        string? reading = null;
+        if (item.Measured)
+        {
+            reading = item.Minutes is int minutes && item.Channels is int channels
+                ? $"{StudyNotice.Length(minutes)}, {channels} кан."
+                : "Файл не разобрался";
+        }
+
+        return new StudyCard(
+            item.Id,
+            item.ClientName,
+            item.FileName,
+            item.Note,
+            item.RequestedAt,
+            item.Conclusion,
+            item.ConcludedAt,
+            item.SenderName,
+            item.Minutes,
+            item.Channels,
+            item.ListRubles,
+            item.AgreedRubles,
+            item.WaitMinutes,
+            item.ChargedRubles,
+            reply,
+            reading);
+    }
+
+    private static StudyFacts ToFacts(Item item) => new(
         item.Id,
-        item.ClientName,
-        item.FileName,
-        item.Note,
-        item.RequestedAt,
-        item.Conclusion,
-        item.ConcludedAt,
-        item.SenderName);
+        item.ClientLogin,
+        item.SenderName,
+        item.Measured,
+        item.Minutes,
+        item.Channels,
+        item.ListRubles,
+        item.AgreedRubles,
+        item.WaitMinutes,
+        item.ChargedRubles,
+        item.Conclusion is not null);
 
     private static bool IdOk(string id) =>
         id.Length == 32 && id.All(static letter => letter is >= '0' and <= '9' or >= 'a' and <= 'f');
@@ -263,5 +414,13 @@ public sealed class StudyStore
         public string? Conclusion { get; set; }
         public DateTimeOffset? ConcludedAt { get; set; }
         public string SenderName { get; set; } = "";
+        public bool Measured { get; set; }
+        public int? Minutes { get; set; }
+        public int? Channels { get; set; }
+        public int? ListRubles { get; set; }
+        public int? AgreedRubles { get; set; }
+        public int? WaitMinutes { get; set; }
+        public DateTimeOffset? AcceptedAt { get; set; }
+        public int? ChargedRubles { get; set; }
     }
 }

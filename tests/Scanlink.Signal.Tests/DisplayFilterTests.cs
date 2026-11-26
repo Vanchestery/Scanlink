@@ -10,8 +10,8 @@ public class DisplayFilterTests
         var humBefore = Rms(hum);
         var alphaBefore = Rms(alpha);
 
-        DisplayFilterEngine.Apply(hum, 500, new DisplayFilter(null, null, true));
-        DisplayFilterEngine.Apply(alpha, 500, new DisplayFilter(null, null, true));
+        DisplayFilterEngine.Apply(hum, 500, new DisplayFilter(null, null, 50));
+        DisplayFilterEngine.Apply(alpha, 500, new DisplayFilter(null, null, 50));
 
         Assert.True(Rms(hum) < humBefore * 0.05);
         Assert.InRange(Rms(alpha) / alphaBefore, 0.9, 1.1);
@@ -25,8 +25,8 @@ public class DisplayFilterTests
         var slowBefore = Rms(slow);
         var alphaBefore = Rms(alpha);
 
-        DisplayFilterEngine.Apply(slow, 500, new DisplayFilter(1, null, false));
-        DisplayFilterEngine.Apply(alpha, 500, new DisplayFilter(0.7, null, false));
+        DisplayFilterEngine.Apply(slow, 500, new DisplayFilter(1, null, null));
+        DisplayFilterEngine.Apply(alpha, 500, new DisplayFilter(0.7, null, null));
 
         Assert.True(Rms(slow) < slowBefore * 0.15);
         Assert.InRange(Rms(alpha) / alphaBefore, 0.9, 1.1);
@@ -38,7 +38,7 @@ public class DisplayFilterTests
         var fast = Sine(40, 20, 500, 4);
         var before = Rms(fast);
 
-        DisplayFilterEngine.Apply(fast, 500, new DisplayFilter(null, 15, false));
+        DisplayFilterEngine.Apply(fast, 500, new DisplayFilter(null, 15, null));
 
         Assert.True(Rms(fast) < before * 0.1);
     }
@@ -58,12 +58,27 @@ public class DisplayFilterTests
     }
 
     [Fact]
+    public void Notch_removes_60_hz_and_keeps_10_hz()
+    {
+        var hum = Sine(60, 25, 500, 4);
+        var alpha = Sine(10, 20, 500, 4);
+        var humBefore = Rms(hum);
+        var alphaBefore = Rms(alpha);
+
+        DisplayFilterEngine.Apply(hum, 500, new DisplayFilter(null, null, 60));
+        DisplayFilterEngine.Apply(alpha, 500, new DisplayFilter(null, null, 60));
+
+        Assert.True(Rms(hum) < humBefore * 0.05);
+        Assert.InRange(Rms(alpha) / alphaBefore, 0.9, 1.1);
+    }
+
+    [Fact]
     public void Notch_is_skipped_when_50_hz_is_near_nyquist()
     {
         var hum = Sine(40, 20, 100, 4);
         var before = Rms(hum);
 
-        DisplayFilterEngine.Apply(hum, 100, new DisplayFilter(null, null, true));
+        DisplayFilterEngine.Apply(hum, 100, new DisplayFilter(null, null, 50));
 
         Assert.InRange(Rms(hum) / before, 0.9, 1.1);
     }

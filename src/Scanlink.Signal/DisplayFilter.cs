@@ -1,14 +1,14 @@
 namespace Scanlink.Signal;
 
 /// <summary>Фильтры экрана. Пустая частота значит «выключен».</summary>
-public readonly record struct DisplayFilter(double? HighPassHz, double? LowPassHz, bool Notch50Hz)
+public readonly record struct DisplayFilter(double? HighPassHz, double? LowPassHz, double? NotchHz)
 {
-    public static DisplayFilter Clinical { get; } = new(0.7, 60, true);
+    public static DisplayFilter Clinical { get; } = new(0.7, 60, 50);
 }
 
 /// <summary>
 /// Фильтры показа ЭЭГ. Баттерворт второго порядка, проход вперёд и назад,
-/// чтобы кривая не уезжала по времени. Режектор — узкая вырезка 50 Гц.
+/// чтобы кривая не уезжала по времени. Режектор — узкая вырезка выбранной частоты.
 /// </summary>
 public static class DisplayFilterEngine
 {
@@ -57,8 +57,8 @@ public static class DisplayFilterEngine
             ZeroPhase(samples, () => Biquad.HighPass(highPass, sampleRateHz));
         if (filter.LowPassHz is double lowPass && lowPass > 0 && lowPass < nyquist)
             ZeroPhase(samples, () => Biquad.LowPass(lowPass, sampleRateHz));
-        if (filter.Notch50Hz && 50 < nyquist)
-            ZeroPhase(samples, () => Biquad.Notch(50, sampleRateHz, quality: 30));
+        if (filter.NotchHz is double notch && notch > 0 && notch < nyquist)
+            ZeroPhase(samples, () => Biquad.Notch(notch, sampleRateHz, quality: 30));
     }
 
     private static void ZeroPhase(double[] samples, Func<Biquad> create)

@@ -35,6 +35,9 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     });
 builder.Services.AddAuthorization();
 builder.Services.AddSingleton(CreateDoor);
+builder.Services.AddSingleton(CreateTelegram);
+builder.Services.AddSingleton<YanDesk>();
+builder.Services.AddHostedService<TelegramLink>();
 
 var app = builder.Build();
 app.UseAuthentication();
@@ -130,7 +133,7 @@ app.MapGet("/api/studies", (ClaimsPrincipal user, PracticeDoor door) =>
     return Results.Ok(door.Studies(user.Identity!.Name!, RoleOf(user)!.Value));
 });
 
-app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door) =>
+app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door, TelegramDoor telegram) =>
 {
     if (RoleOf(http.User) is not DoorRole.Client and not DoorRole.Sender)
         return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -151,6 +154,22 @@ app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door) =>
         DateTimeOffset.UtcNow);
     if (result.Fault != StudyFault.None)
         return AsStudyFault(result.Fault);
+    if (result.Card is not null)
+    {
+        try
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await telegram.Send(
+                door.NoticeFor(result.Card.Id, login, result.Card.Note),
+                cancel.Token,
+                door.WaitRows(result.Card.Id));
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        {
+            app.Logger.LogWarning("Оповещение в Телеграм не ушло.");
+        }
+    }
+
     var named = door.Named(login);
     if (named is not null)
         await SignIn(http, named);
@@ -176,20 +195,89 @@ app.MapPost("/api/studies/{id}/conclusion", (string id, ConclusionBody body, Cla
     return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
 });
 
+app.MapPost("/api/studies/{id}/accept", (string id, QuoteBody body, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var fault = door.AcceptPrivate(id, body.Rubles, body.WaitMinutes, DateTimeOffset.UtcNow);
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+});
+
+app.MapPost("/api/studies/{id}/price", (string id, PriceBody body, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var fault = door.SetHandPrice(id, body.Rubles);
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+});
+
+app.MapGet("/api/organizations", (ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    return Results.Ok(door.Organizations());
+});
+
+app.MapPost("/api/organizations/{login}/prices", (string login, PricesBody body, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var fault = door.SetOrgPrices(login, body.Routine, body.Day, body.Night, body.Full, DateTimeOffset.UtcNow);
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+});
+
+app.MapPost("/api/organizations/{login}/repay", (string login, RepayBody body, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var fault = door.Repay(login, body.Rubles, DateTimeOffset.UtcNow);
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+});
+
+app.MapGet("/api/balance", (ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Sender)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var debt = door.Debt(user.Identity!.Name!);
+    return debt is null ? Results.NotFound() : Results.Ok(new { debt });
+});
+
 app.MapFallbackToFile("index.html");
 app.Run();
 
 static PracticeDoor CreateDoor(IServiceProvider _)
 {
     var seeds = DoorAccounts.FromEnvironment(DoorAccounts.ReadVariable);
+    return new PracticeDoor(
+        seeds,
+        PracticeStore.Open(PracticeFile()),
+        StudyStore.Open(Path.Combine(ScanlinkDirectory(), "studies")));
+}
+
+static TelegramDoor CreateTelegram(IServiceProvider _)
+{
+    var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
+    return new TelegramDoor(
+        http,
+        DoorAccounts.ReadVariable(TelegramDoor.TokenVariable),
+        DoorAccounts.ReadVariable(TelegramDoor.ChatVariable),
+        Path.Combine(ScanlinkDirectory(), "telegram.chat"));
+}
+
+static string PracticeFile()
+{
     var path = DoorAccounts.ReadVariable("SCANLINK_PRACTICE_FILE");
     if (string.IsNullOrWhiteSpace(path))
         path = PracticeStore.DefaultPath();
-    path = path.Trim();
-    var directory = Path.GetDirectoryName(path);
+    return path.Trim();
+}
+
+static string ScanlinkDirectory()
+{
+    var directory = Path.GetDirectoryName(PracticeFile());
     if (string.IsNullOrEmpty(directory))
         directory = Path.GetDirectoryName(PracticeStore.DefaultPath())!;
-    return new PracticeDoor(seeds, PracticeStore.Open(path), StudyStore.Open(Path.Combine(directory, "studies")));
+    return directory;
 }
 
 static DoorRole? RoleOf(ClaimsPrincipal user)
@@ -217,6 +305,9 @@ static IResult AsStudyFault(StudyFault fault) => fault switch
     StudyFault.Name => Results.Json(new { error = "name" }, statusCode: StatusCodes.Status400BadRequest),
     StudyFault.Text => Results.Json(new { error = "text" }, statusCode: StatusCodes.Status400BadRequest),
     StudyFault.Closed => Results.Json(new { error = "closed" }, statusCode: StatusCodes.Status409Conflict),
+    StudyFault.Price => Results.Json(new { error = "price" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Wait => Results.Json(new { error = "wait" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Amount => Results.Json(new { error = "amount" }, statusCode: StatusCodes.Status400BadRequest),
     _ => Results.NotFound(),
 };
 
@@ -254,3 +345,11 @@ internal sealed record AcceptBody(string? Login, string? Password, string? Name)
 internal sealed record RegisterBody(string? Name, string? Login, string? Password);
 
 internal sealed record ConclusionBody(string? Text);
+
+internal sealed record QuoteBody(int Rubles, int WaitMinutes);
+
+internal sealed record PriceBody(int Rubles);
+
+internal sealed record PricesBody(int Routine, int Day, int Night, int Full);
+
+internal sealed record RepayBody(int Rubles);

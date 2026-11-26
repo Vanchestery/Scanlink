@@ -40,6 +40,10 @@
                     <span>@item.ClientName</span>
                     <span>@When(item.RequestedAt)</span>
                     <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
+                    @if (!string.IsNullOrWhiteSpace(item.Reply))
+                    {
+                        <p>@item.Reply</p>
+                    }
                     @if (!string.IsNullOrWhiteSpace(item.Note))
                     {
                         <p>@item.Note</p>

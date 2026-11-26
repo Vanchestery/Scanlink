@@ -203,6 +203,98 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
+    public async Task<string?> Accept(string id, int rubles, int waitMinutes)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/studies/" + Uri.EscapeDataString(id) + "/accept", new DoorAcceptStudy(rubles, waitMinutes));
+            if (response.IsSuccessStatusCode)
+                return null;
+            return await ReadError(response) ?? "offline";
+        }
+        catch (HttpRequestException)
+        {
+            return "offline";
+        }
+    }
+
+    public async Task<string?> SetPrice(string id, int rubles)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/studies/" + Uri.EscapeDataString(id) + "/price", new DoorPrice(rubles));
+            if (response.IsSuccessStatusCode)
+                return null;
+            return await ReadError(response) ?? "offline";
+        }
+        catch (HttpRequestException)
+        {
+            return "offline";
+        }
+    }
+
+    public async Task<IReadOnlyList<OrganizationAccount>> Organizations()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/organizations", null);
+            if (!response.IsSuccessStatusCode)
+                return [];
+            return await response.Content.ReadFromJsonAsync<OrganizationAccount[]>() ?? [];
+        }
+        catch (HttpRequestException)
+        {
+            return [];
+        }
+    }
+
+    public async Task<string?> SavePrices(string login, int routine, int day, int night, int full)
+    {
+        try
+        {
+            var url = "api/organizations/" + Uri.EscapeDataString(login) + "/prices";
+            using var response = await Send(HttpMethod.Post, url, new DoorPrices(routine, day, night, full));
+            if (response.IsSuccessStatusCode)
+                return null;
+            return await ReadError(response) ?? "offline";
+        }
+        catch (HttpRequestException)
+        {
+            return "offline";
+        }
+    }
+
+    public async Task<string?> Repay(string login, int rubles)
+    {
+        try
+        {
+            var url = "api/organizations/" + Uri.EscapeDataString(login) + "/repay";
+            using var response = await Send(HttpMethod.Post, url, new DoorRepay(rubles));
+            if (response.IsSuccessStatusCode)
+                return null;
+            return await ReadError(response) ?? "offline";
+        }
+        catch (HttpRequestException)
+        {
+            return "offline";
+        }
+    }
+
+    public async Task<int?> Balance()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/balance", null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return (await response.Content.ReadFromJsonAsync<DoorDebt>())?.Debt;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
     public async Task<string?> SendConclusion(string id, string text)
     {
         try
@@ -247,6 +339,16 @@ public sealed class DoorClient(HttpClient http)
 
     private sealed record DoorConclusion(string Text);
 
+    private sealed record DoorAcceptStudy(int Rubles, int WaitMinutes);
+
+    private sealed record DoorPrice(int Rubles);
+
+    private sealed record DoorPrices(int Routine, int Day, int Night, int Full);
+
+    private sealed record DoorRepay(int Rubles);
+
+    private sealed record DoorDebt(int Debt);
+
     private sealed record InviteUrl(string Url);
 
     private sealed record InviteKindBody(string? Role);
@@ -262,6 +364,16 @@ public sealed record StudyCard(
     DateTimeOffset RequestedAt,
     string? Conclusion,
     DateTimeOffset? ConcludedAt,
-    string SenderName = "");
+    string SenderName = "",
+    int? Minutes = null,
+    int? Channels = null,
+    int? ListRubles = null,
+    int? AgreedRubles = null,
+    int? WaitMinutes = null,
+    int? ChargedRubles = null,
+    string? Reply = null,
+    string? Reading = null);
+
+public sealed record OrganizationAccount(string Login, string Name, int Debt, int Routine, int Day, int Night, int Full, bool Confirmed = false);
 
 public sealed record StudySend(StudyCard? Card, string? Error);

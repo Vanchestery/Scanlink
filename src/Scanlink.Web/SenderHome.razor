@@ -2,6 +2,10 @@
 
 <div class="client-page">
     <h1>@(string.IsNullOrWhiteSpace(Name) ? "Исследования" : Name)</h1>
+    @if (debt is int due)
+    {
+        <p class="hint">Задолженность @due ₽</p>
+    }
     <form @onsubmit="Submit" @onsubmit:preventDefault>
         <label class="button file">
             Выбрать файл
@@ -40,6 +44,10 @@
                     <span>@item.FileName</span>
                     <span>@When(item.RequestedAt)</span>
                     <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
+                    @if (item.ChargedRubles is int charged)
+                    {
+                        <span>В задолженность @charged ₽</span>
+                    }
                     @if (!string.IsNullOrWhiteSpace(item.Note))
                     {
                         <p>@item.Note</p>
@@ -59,13 +67,18 @@
     public string Name { get; set; } = "";
 
     private readonly List<StudyCard> studies = [];
+    private int? debt;
     private IBrowserFile? file;
     private string note = "";
     private string patientName = "";
     private string? message;
     private bool busy;
 
-    protected override async Task OnInitializedAsync() => await Reload();
+    protected override async Task OnInitializedAsync()
+    {
+        debt = await Door.Balance();
+        await Reload();
+    }
 
     private void Pick(InputFileChangeEventArgs args)
     {
@@ -113,6 +126,7 @@
         file = null;
         note = "";
         patientName = "";
+        debt = await Door.Balance();
         await Reload();
     }
 

@@ -11,6 +11,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Scanlink.Edf\Scanlink.Edf.csproj" />
     <ProjectReference Include="..\Scanlink.Web\Scanlink.Web.csproj" />
   </ItemGroup>
 

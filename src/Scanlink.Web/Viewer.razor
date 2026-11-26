@@ -107,9 +107,15 @@
                     }
                 </select>
             </label>
-            <label class="check">
-                <input type="checkbox" checked="@notch" @onchange="OnNotch" disabled="@NoWaves" />
-                режектор 50 Гц
+            <label>
+                Режектор
+                <select value="@FormatOptional(notchHz)" @onchange="OnNotch" disabled="@NoWaves">
+                    <option value="">выкл</option>
+                    @foreach (var value in NotchOptions)
+                    {
+                        <option value="@value.ToString(System.Globalization.CultureInfo.InvariantCulture)">@value.ToString(System.Globalization.CultureInfo.InvariantCulture) Гц</option>
+                    }
+                </select>
             </label>
             <label>
                 Монтаж
@@ -144,7 +150,7 @@
         }
         @if (notchSkipped)
         {
-            <p class="hint">Режектор 50 Гц пропущен: для этой частоты дискретизации он попал бы на край спектра.</p>
+            <p class="hint">Режектор @notchHz?.ToString("0.##", russian) Гц пропущен: для этой частоты дискретизации он попал бы на край спектра.</p>
         }
         @if (error is not null)
         {

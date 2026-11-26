@@ -17,6 +17,7 @@ public partial class Viewer : ComponentBase
     private static readonly double[] Speeds = [5, 7.5, 15, 30, 60, 120];
     private static readonly double[] HighPassOptions = [0.16, 0.3, 0.5, 0.7, 1, 1.6, 2, 5, 10];
     private static readonly double[] LowPassOptions = [15, 30, 35, 40, 50, 60, 70, 100];
+    private static readonly double[] NotchOptions = [50, 60];
     private static readonly double[] CaliperChoices = [5, 10, 20, 50, 100, 200, 500, 1000];
 
     private readonly CultureInfo invariant = CultureInfo.InvariantCulture;
@@ -91,7 +92,7 @@ public partial class Viewer : ComponentBase
     private double mmPerSec = 30;
     private double? highPass = 0.7;
     private double? lowPass = 60;
-    private bool notch = true;
+    private double? notchHz = 50;
     private double? panOriginX;
     private double panOriginStart;
     private double? markStart;
@@ -107,7 +108,7 @@ public partial class Viewer : ComponentBase
     private bool AllShown => Leads.Count > 0 && hiddenChannels.Count == 0;
 
     private bool notchSkipped =>
-        notch && Waves.Any(signal => signal.SampleRateHz is double rate && 50 >= rate * 0.45);
+        notchHz is double hz && Waves.Any(signal => signal.SampleRateHz is double rate && hz >= rate * 0.45);
 
     private IEnumerable<EdfSignal> Waves =>
         recording?.Signals.Where(signal => !signal.IsAnnotation && signal.SampleRateHz is > 0) ?? [];
@@ -204,7 +205,7 @@ public partial class Viewer : ComponentBase
         {
             var high = highPass is null ? "выкл" : highPass.Value.ToString("0.##", russian) + " Гц";
             var low = lowPass is null ? "выкл" : lowPass.Value.ToString("0.##", russian) + " Гц";
-            var notchText = notch ? "50 Гц" : "выкл";
+            var notchText = notchHz is null ? "выкл" : notchHz.Value.ToString("0.##", russian) + " Гц";
             var scheme = montage switch
             {
                 Montage.Longitudinal => "продольный",
@@ -312,6 +313,7 @@ public partial class Viewer : ComponentBase
         {
             "text" => "Напишите заключение.",
             "closed" => "Заключение уже отправлено.",
+            "price" => "Сначала запишите цену в запросах: длина вне прайса.",
             "offline" => "Нет связи с дверью.",
             _ => "Заключение не отправилось.",
         };
@@ -554,12 +556,8 @@ public partial class Viewer : ComponentBase
 
     private async Task OnNotch(ChangeEventArgs args)
     {
-        notch = args.Value switch
-        {
-            bool value => value,
-            string text => bool.TryParse(text, out var parsed) && parsed,
-            _ => false,
-        };
+        var parsed = ParseOptional(args.Value);
+        notchHz = parsed is 50 or 60 ? parsed : null;
         await DrawCore();
     }
 
@@ -750,7 +748,7 @@ public partial class Viewer : ComponentBase
 
         var lead = waves[markChannel];
         var rate = lead.SampleRateHz;
-        var filter = new DisplayFilter(highPass, lowPass, notch);
+        var filter = new DisplayFilter(highPass, lowPass, notchHz);
         var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
         var readStart = Math.Max(0, start - pad);
         var readEnd = Math.Min(recording.RecordedSpanSeconds, end + pad);
@@ -893,7 +891,7 @@ public partial class Viewer : ComponentBase
         if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || paperWidth < 40)
             return;
 
-        var filter = new DisplayFilter(highPass, lowPass, notch);
+        var filter = new DisplayFilter(highPass, lowPass, notchHz);
         var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
         var visible = VisibleSeconds;
         var start = Clamp(viewStart);
@@ -997,7 +995,7 @@ public partial class Viewer : ComponentBase
             Montage.Subtract(samples, other);
         }
 
-        if (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.Notch50Hz)
+        if (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.NotchHz is not null)
             DisplayFilterEngine.Apply(samples, lead.SampleRateHz, filter);
         return samples;
     }
