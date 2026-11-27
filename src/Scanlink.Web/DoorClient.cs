@@ -167,7 +167,7 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
-    public async Task<StudySend> Upload(Stream stream, string fileName, string note, string name)
+    public async Task<StudySend> Upload(Stream stream, string fileName, string note, string name, string sex, int ageYears, int? ageMonths, string diagnosis)
     {
         try
         {
@@ -175,6 +175,11 @@ public sealed class DoorClient(HttpClient http)
             content.Add(new StreamContent(stream), "file", fileName);
             content.Add(new StringContent(note), "note");
             content.Add(new StringContent(name), "name");
+            content.Add(new StringContent(sex), "sex");
+            content.Add(new StringContent(ageYears.ToString(System.Globalization.CultureInfo.InvariantCulture)), "ageYears");
+            if (ageMonths is int months)
+                content.Add(new StringContent(months.ToString(System.Globalization.CultureInfo.InvariantCulture)), "ageMonths");
+            content.Add(new StringContent(diagnosis), "diagnosis");
             using var request = new HttpRequestMessage(HttpMethod.Post, "api/studies") { Content = content };
             request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
             using var response = await http.SendAsync(request);
@@ -372,7 +377,11 @@ public sealed record StudyCard(
     int? WaitMinutes = null,
     int? ChargedRubles = null,
     string? Reply = null,
-    string? Reading = null);
+    string? Reading = null,
+    string Sex = "",
+    int? AgeYears = null,
+    int? AgeMonths = null,
+    string Diagnosis = "");
 
 public sealed record OrganizationAccount(string Login, string Name, int Debt, int Routine, int Day, int Night, int Full, bool Confirmed = false);
 

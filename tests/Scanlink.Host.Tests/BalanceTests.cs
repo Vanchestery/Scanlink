@@ -165,7 +165,7 @@ public class BalanceTests
             door.AcceptInvite(token, login, password, Now, name);
 
         public StudyResult Submit(string login, string name, string fileName, byte[] content) =>
-            door.SubmitStudy(login, name, fileName, new MemoryStream(content), "", Now);
+            door.SubmitStudy(login, name, fileName, new MemoryStream(content), "", Now, "Мужской", 30, null, "");
 
         public IReadOnlyList<StudyCard> List(string login, DoorRole role) => door.Studies(login, role);
 

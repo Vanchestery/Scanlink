@@ -45,14 +45,20 @@ public partial class Viewer : ComponentBase
     private bool conclusionSent;
     private string studyClientName = "";
     private string studySenderName = "";
+    private string studySex = "";
+    private int? studyAgeYears;
+    private int? studyAgeMonths;
+    private string studyDiagnosis = "";
 
     private IJSObjectReference? module;
     private DotNetObjectReference<Viewer>? resizeRef;
     private ElementReference stage;
     private ElementReference paper;
     private ElementReference canvas;
+    private ElementReference probeLane;
     private ElementReference timebar;
     private ElementReference rulerCanvas;
+    private ElementReference studyScale;
     private ElementReference videoPanel;
     private bool videoOpen;
     private bool videoAsk;
@@ -76,10 +82,33 @@ public partial class Viewer : ComponentBase
     private string? error;
     private bool loading;
     private bool redrawQueued;
-    private bool drawing;
-    private bool drawAgain;
+    private double stripOrigin = -1;
+    private double stripSpan;
+    private bool stripLock;
+    private int stripTicket;
     private bool rulerOn;
     private bool rulerDrag;
+    private bool labelOn;
+    private bool labelDrag;
+    private bool labelMenu;
+    private double labelMenuX;
+    private double labelMenuY;
+    private double? pendingStart;
+    private double? pendingEnd;
+    private int pendingNote = -1;
+    private string? waveTip;
+    private double waveTipX;
+    private double waveTipY;
+    private double hoverX = -1;
+    private double hoverY = -1;
+    private bool printOpen;
+    private string printScope = "screen";
+    private int printProbe;
+    private string printFromText = "0:00";
+    private string printToText = "0:10";
+    private bool printLandscape = true;
+    private string? printError;
+    private readonly List<TapeNote> notes = [];
     private bool reportOpen;
     private readonly HashSet<string> hiddenChannels = [];
     private string montage = Montage.Monopolar;
@@ -99,6 +128,12 @@ public partial class Viewer : ComponentBase
     private double? markEnd;
     private int markChannel;
     private string? markText;
+    private double markTopPx;
+    private double markBottomPx;
+    private int crossChannel = -1;
+    private double? crossLeft;
+    private double? crossRight;
+    private bool crossShown;
     private long breathedAt;
 
     private bool NoWaves => recording is null || !Waves.Any();
@@ -220,7 +255,7 @@ public partial class Viewer : ComponentBase
     {
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=10");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
         }
@@ -231,7 +266,7 @@ public partial class Viewer : ComponentBase
         if (watchedPaperId != paper.Id)
         {
             watchedPaperId = paper.Id;
-            await module.InvokeVoidAsync("watch", paper, resizeRef);
+            await module.InvokeVoidAsync("watch", string.IsNullOrEmpty(stage.Id) ? paper : stage, resizeRef);
         }
         if (!redrawQueued)
             return;
@@ -274,6 +309,10 @@ public partial class Viewer : ComponentBase
             conclusionSent = card?.Conclusion is not null;
             studyClientName = card?.ClientName ?? "";
             studySenderName = card?.SenderName ?? "";
+            studySex = card?.Sex ?? "";
+            studyAgeYears = card?.AgeYears;
+            studyAgeMonths = card?.AgeMonths;
+            studyDiagnosis = card?.Diagnosis ?? "";
             var buffer = new MemoryStream(bytes);
             try
             {
@@ -306,13 +345,14 @@ public partial class Viewer : ComponentBase
         if (fault is null)
         {
             conclusionSent = true;
+            reportDraft.Conclusion = conclusion.Trim();
             return;
         }
 
         conclusionMessage = fault switch
         {
             "text" => "Напишите заключение.",
-            "closed" => "Заключение уже отправлено.",
+            "closed" => "Заключение уже прикреплено к отчету.",
             "price" => "Сначала запишите цену в запросах: длина вне прайса.",
             "offline" => "Нет связи с дверью.",
             _ => "Заключение не отправилось.",
@@ -472,6 +512,13 @@ public partial class Viewer : ComponentBase
         loadGeneration++;
         studyClientName = "";
         studySenderName = "";
+        studySex = "";
+        studyAgeYears = null;
+        studyAgeMonths = null;
+        studyDiagnosis = "";
+        conclusion = "";
+        conclusionSent = false;
+        conclusionMessage = null;
         if (StudyId is not null)
             await OnLeaveStudy.InvokeAsync();
         var file = args.File;
@@ -509,6 +556,13 @@ public partial class Viewer : ComponentBase
         loadGeneration++;
         studyClientName = "";
         studySenderName = "";
+        studySex = "";
+        studyAgeYears = null;
+        studyAgeMonths = null;
+        studyDiagnosis = "";
+        conclusion = "";
+        conclusionSent = false;
+        conclusionMessage = null;
         if (StudyId is not null)
             await OnLeaveStudy.InvokeAsync();
         error = null;
@@ -567,7 +621,7 @@ public partial class Viewer : ComponentBase
             return;
         await StopPlayback();
         viewStart = Clamp(value);
-        await DrawCore();
+        await FollowView();
     }
 
     private async Task TogglePlayback()
@@ -603,15 +657,13 @@ public partial class Viewer : ComponentBase
             if (next >= MaxStart)
             {
                 viewStart = MaxStart;
-                await DrawCore(quiet: true);
+                await FollowView();
                 await StopPlayback();
                 return;
             }
 
             viewStart = Clamp(next);
-            await DrawCore(quiet: true);
-            while (drawing && playing && generation == playGeneration)
-                await Task.Delay(20);
+            await FollowView();
             await InvokeAsync(StateHasChanged);
         }
     }
@@ -645,36 +697,79 @@ public partial class Viewer : ComponentBase
         await InvokeAsync(StateHasChanged);
     }
 
+    private static readonly (string Title, string[] Items)[] LabelGroups =
+    [
+        ("", ["Острая волна", "Острая-медленная волна", "Спайк"]),
+        ("Эпи-активность", ["Спайк-медленная волна"]),
+        ("Артефакт", ["Полиспайк", "Полиспайк-медленная волна"]),
+        ("", ["Событие", "Инфо"]),
+    ];
+
     private async Task ToggleRuler()
     {
         rulerOn = !rulerOn;
+        if (rulerOn)
+            labelOn = false;
+        await CloseLabelMenu();
         if (rulerOn)
             return;
         ClearMark();
         await DrawCore();
     }
 
+    private async Task ToggleLabel()
+    {
+        labelOn = !labelOn;
+        if (labelOn)
+            rulerOn = false;
+        await CloseLabelMenu();
+        ClearMark();
+        await DrawCore();
+    }
+
     private void OpenReport()
     {
-        if (string.IsNullOrWhiteSpace(reportDraft.PatientName) && !string.IsNullOrWhiteSpace(studyClientName))
-            reportDraft.PatientName = studyClientName;
+        if (string.IsNullOrWhiteSpace(reportDraft.PatientName))
+            ApplyPassport();
         reportOpen = true;
+    }
+
+    private void ApplyPassport()
+    {
+        reportDraft.PatientName = studyClientName;
+        reportDraft.Sex = studySex;
+        reportDraft.Diagnosis = studyDiagnosis;
+        if (!string.IsNullOrWhiteSpace(conclusion))
+            reportDraft.Conclusion = conclusion.Trim();
+        if (studyAgeYears is int years)
+        {
+            reportDraft.Age = years;
+            reportDraft.AgeMonths = years < 2 ? studyAgeMonths ?? 0 : 0;
+        }
     }
 
     private void CloseReport() => reportOpen = false;
 
-    private async Task Print()
-    {
-        if (module is null)
-            return;
-        await module.InvokeVoidAsync("printPage");
-    }
-
     private async Task PointerDown(PointerEventArgs args)
     {
         await StopPlayback();
-        if (recording is null || module is null)
+        if (recording is null || module is null || args.Button != 0)
             return;
+        await ClearCross();
+        if (labelOn)
+        {
+            labelDrag = true;
+            markChannel = -1;
+            markStart = TimeAt(args.OffsetX);
+            markEnd = markStart;
+            markTopPx = args.OffsetY;
+            markBottomPx = args.OffsetY;
+            markText = null;
+            await module.InvokeVoidAsync("capture", canvas, args.PointerId);
+            await ShowMark();
+            return;
+        }
+
         if (rulerOn)
         {
             rulerDrag = true;
@@ -694,23 +789,67 @@ public partial class Viewer : ComponentBase
 
     private async Task PointerMove(PointerEventArgs args)
     {
-        if (rulerDrag)
+        if (labelDrag || rulerDrag)
         {
             markEnd = TimeAt(args.OffsetX);
-            markText = Math.Abs(markEnd.Value - markStart!.Value).ToString("0.00", russian) + " с";
+            if (labelDrag)
+                markBottomPx = args.OffsetY;
+            if (rulerDrag && markStart is double from && markEnd is double to)
+                markText = Math.Abs(to - from).ToString("0.00", russian) + " с";
             await ShowMark();
             return;
         }
 
         if (panOriginX is null)
+        {
+            if (ShowWave(args))
+                await ShowCross();
             return;
+        }
+
         var secondsPerPixel = 1 / (PixelsPerMillimetre * mmPerSec);
         viewStart = Clamp(panOriginStart - (args.ClientX - panOriginX.Value) * secondsPerPixel);
-        await DrawCore();
+        await FollowView();
     }
 
     private async Task PointerUp(PointerEventArgs args)
     {
+        if (labelDrag)
+        {
+            labelDrag = false;
+            markEnd = TimeAt(args.OffsetX);
+            var start = Math.Min(markStart ?? markEnd.Value, markEnd.Value);
+            var end = Math.Max(markStart ?? markEnd.Value, markEnd.Value);
+            if (end - start < 0.08 && Math.Abs(markBottomPx - markTopPx) < 6)
+            {
+                var time = (start + end) / 2;
+                var glance = Glance(args.OffsetX, args.OffsetY);
+                if (glance?.Wave is WaveAt wave)
+                {
+                    start = glance.Value.Origin + wave.StartSeconds;
+                    end = glance.Value.Origin + wave.EndSeconds;
+                }
+                else
+                {
+                    start = Math.Max(0, time - 0.12);
+                    end = time + 0.12;
+                }
+
+                var channel = ChannelAt(args.OffsetY);
+                markTopPx = channel * pitchPx;
+                markBottomPx = markTopPx + pitchPx;
+            }
+
+            pendingStart = start;
+            pendingEnd = end;
+            markStart = start;
+            markEnd = end;
+            pendingNote = -1;
+            OpenMenu(args.ClientX, args.ClientY);
+            await ShowMark();
+            return;
+        }
+
         if (rulerDrag)
         {
             rulerDrag = false;
@@ -720,6 +859,210 @@ public partial class Viewer : ComponentBase
         }
 
         panOriginX = null;
+    }
+
+    private async Task PointerLeave()
+    {
+        waveTip = null;
+        hoverX = -1;
+        await ClearCross();
+    }
+
+    private async Task OnWheel(WheelEventArgs args)
+    {
+        if (recording is null || Shown.Any() is false)
+            return;
+        var delta = Math.Abs(args.DeltaX) > Math.Abs(args.DeltaY) ? args.DeltaX : args.DeltaY;
+        if (Math.Abs(delta) < 1)
+            return;
+        await StopPlayback();
+        await ClearCross();
+        waveTip = null;
+        viewStart = Clamp(viewStart + delta / 100d * VisibleSeconds * 0.12);
+        await FollowView();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OpenLabelMenu(MouseEventArgs args)
+    {
+        if (!labelOn || recording is null)
+            return;
+
+        var time = TimeAt(args.OffsetX);
+        var lead = LeadAt(args.OffsetY);
+        pendingNote = notes.FindIndex(note => time >= Math.Min(note.Start, note.End) && time <= Math.Max(note.Start, note.End) && (note.Lead.Length == 0 || note.Lead == lead.Key));
+        if (pendingNote >= 0)
+        {
+            pendingStart = notes[pendingNote].Start;
+            pendingEnd = notes[pendingNote].End;
+            OpenMenu(args.ClientX, args.ClientY);
+            return;
+        }
+
+        if (labelDrag)
+            return;
+
+        pendingStart = Math.Max(0, time - 0.12);
+        pendingEnd = time + 0.12;
+        pendingNote = -1;
+        markChannel = -1;
+        markStart = pendingStart;
+        markEnd = pendingEnd;
+        var row = ChannelAt(args.OffsetY);
+        markTopPx = row * pitchPx;
+        markBottomPx = markTopPx + pitchPx;
+        OpenMenu(args.ClientX, args.ClientY);
+        await ShowMark();
+    }
+
+    private void OpenMenu(double x, double y)
+    {
+        labelMenu = true;
+        labelMenuX = x;
+        labelMenuY = y;
+    }
+
+    private string LabelMenuStyle =>
+        $"left:{labelMenuX.ToString("0", invariant)}px;top:{labelMenuY.ToString("0", invariant)}px";
+
+    private async Task ChooseLabel(string name)
+    {
+        if (pendingStart is not double start || pendingEnd is not double end)
+        {
+            await CloseLabelMenu();
+            return;
+        }
+
+        if (pendingNote >= 0 && pendingNote < notes.Count)
+            notes.RemoveAt(pendingNote);
+
+        NoteBand(out var top, out var bottom);
+        notes.Add(new TapeNote { Start = start, End = end, Name = name, Top = top, Bottom = bottom });
+        labelMenu = false;
+        ClearMark();
+        await DrawCore();
+    }
+
+    private async Task RemoveNote()
+    {
+        if (pendingNote >= 0 && pendingNote < notes.Count)
+            notes.RemoveAt(pendingNote);
+        labelMenu = false;
+        ClearMark();
+        await DrawCore();
+    }
+
+    private async Task CloseLabelMenu()
+    {
+        labelMenu = false;
+        ClearMark();
+        await ShowMark();
+    }
+
+    private TraceLead LeadAt(double offsetY)
+    {
+        var waves = Shown.ToArray();
+        if (waves.Length == 0)
+            return default;
+        return waves[Math.Clamp(ChannelAt(offsetY), 0, waves.Length - 1)];
+    }
+
+    private bool ShowWave(PointerEventArgs args)
+    {
+        if (Math.Abs(args.OffsetX - hoverX) < 3 && Math.Abs(args.OffsetY - hoverY) < 3)
+            return false;
+        hoverX = args.OffsetX;
+        hoverY = args.OffsetY;
+        var glance = Glance(args.OffsetX, args.OffsetY);
+        if (glance?.Wave is WaveAt wave)
+        {
+            waveTip = "F= " + wave.FrequencyHz.ToString("0.#", russian) + " Гц, A= " + wave.AmplitudeUv.ToString("0.0", russian) + " мкВ";
+            waveTipX = args.ClientX + 14;
+            waveTipY = args.ClientY + 16;
+        }
+        else
+            waveTip = null;
+
+        if (glance?.Axis is AxisSpan axis)
+        {
+            crossChannel = ChannelAt(args.OffsetY);
+            crossLeft = glance.Value.Origin + axis.LeftSeconds;
+            crossRight = glance.Value.Origin + axis.RightSeconds;
+        }
+        else
+        {
+            crossChannel = -1;
+            crossLeft = null;
+            crossRight = null;
+        }
+
+        return true;
+    }
+
+    private async Task ShowCross()
+    {
+        if (module is null)
+            return;
+        if (crossLeft is not double from || crossRight is not double to || crossChannel < 0)
+        {
+            await ClearCross();
+            return;
+        }
+
+        crossShown = true;
+        await module.InvokeVoidAsync("showCross", new CrossPayload
+        {
+            Channel = crossChannel,
+            StartSeconds = from,
+            EndSeconds = to,
+        });
+    }
+
+    private async Task ClearCross()
+    {
+        crossLeft = null;
+        crossRight = null;
+        crossChannel = -1;
+        if (!crossShown || module is null)
+            return;
+        crossShown = false;
+        await module.InvokeVoidAsync("showCross", null);
+    }
+
+    private void NoteBand(out double top, out double bottom)
+    {
+        var count = Math.Max(1, Shown.Count());
+        var height = Math.Max(1, pitchPx * count);
+        var y0 = Math.Clamp(Math.Min(markTopPx, markBottomPx), 0, height);
+        var y1 = Math.Clamp(Math.Max(markTopPx, markBottomPx), 0, height);
+        if (y1 - y0 < pitchPx * 0.45)
+        {
+            var channel = Math.Clamp((int)Math.Floor(((y0 + y1) / 2) / pitchPx), 0, count - 1);
+            y0 = channel * pitchPx;
+            y1 = y0 + pitchPx;
+        }
+
+        top = y0 / height;
+        bottom = Math.Min(1, y1 / height);
+    }
+
+    private GlanceHit? Glance(double offsetX, double offsetY)
+    {
+        if (recording is null)
+            return null;
+        var lead = LeadAt(offsetY);
+        if (lead.SampleRateHz <= 0)
+            return null;
+        var time = TimeAt(offsetX);
+        var origin = Math.Max(0, time - 1.3);
+        var end = Math.Min(recording.RecordedSpanSeconds, time + 1.3);
+        if (end - origin < 0.05)
+            return null;
+        var samples = ReadLead(lead, new DisplayFilter(highPass, lowPass, notchHz), origin, end - origin);
+        var at = time - origin;
+        var wave = WaveAt.Measure(samples, lead.SampleRateHz, at);
+        var axis = WaveAt.Crossings(samples, lead.SampleRateHz, at);
+        return wave is null && axis is null ? null : new GlanceHit(wave, origin, axis);
     }
 
     private async Task FinishMark()
@@ -792,6 +1135,8 @@ public partial class Viewer : ComponentBase
                 EndSeconds = markTo,
                 Channel = markChannel,
                 Text = markText,
+                Top = markTopPx,
+                Bottom = markBottomPx,
             }
             : null;
 
@@ -824,7 +1169,8 @@ public partial class Viewer : ComponentBase
             changed = true;
         }
 
-        var nextPitch = ChannelPitch.Fit(stageHeight, Shown.Count());
+        var lane = HasProbes ? ProbeLanePx + ProbeLaneGapPx : 0;
+        var nextPitch = ChannelPitch.Fit(Math.Max(0, stageHeight - lane), Shown.Count());
         if (Math.Abs(nextPitch - pitchPx) > 0.1)
         {
             pitchPx = nextPitch;
@@ -836,31 +1182,77 @@ public partial class Viewer : ComponentBase
 
     private async Task DrawCore(bool quiet = false)
     {
+        stripOrigin = -1;
+        stripSpan = 0;
         if (module is not null && recording is not null)
-            await module.InvokeVoidAsync("seekVideo", Clamp(viewStart));
+            _ = module.InvokeVoidAsync("seekVideo", Clamp(viewStart));
+        await EnsureStrip(quiet);
+    }
 
-        if (drawing)
-        {
-            drawAgain = true;
+    private async Task FollowView()
+    {
+        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id))
             return;
-        }
 
-        drawing = true;
-        if (!quiet)
-            await SetBusy(true);
-        await Breathe(force: true);
+        viewStart = Clamp(viewStart);
+        _ = module.InvokeVoidAsync("seekVideo", viewStart);
+        var shown = false;
         try
         {
-            do
+            shown = await module.InvokeAsync<bool>("reveal", viewStart);
+        }
+        catch (JSException)
+        {
+            shown = false;
+        }
+
+        if (shown && !StripNearEdge())
+            return;
+        if (stripLock)
+            return;
+
+        await EnsureStrip(quiet: shown);
+    }
+
+    private bool StripNearEdge()
+    {
+        if (stripSpan <= 0 || stripOrigin < 0 || recording is null)
+            return true;
+
+        var visible = VisibleSeconds;
+        var margin = visible * 0.3;
+        var before = viewStart - stripOrigin;
+        var after = stripOrigin + stripSpan - (viewStart + visible);
+        var canBack = stripOrigin > 0.05;
+        var canForward = stripOrigin + stripSpan < recording.RecordedSpanSeconds - 0.05;
+        return (canBack && before < margin) || (canForward && after < margin);
+    }
+
+    private async Task EnsureStrip(bool quiet)
+    {
+        var ticket = ++stripTicket;
+        while (stripLock && ticket == stripTicket)
+            await Task.Delay(15);
+        if (ticket != stripTicket)
+            return;
+
+        stripLock = true;
+        if (!quiet)
+            await SetBusy(true);
+        try
+        {
+            for (var pass = 0; pass < 2 && ticket == stripTicket; pass++)
             {
-                drawAgain = false;
-                await DrawOnce();
+                await DrawStrip(ticket);
+                if (ticket != stripTicket || module is null)
+                    return;
+                if (await module.InvokeAsync<bool>("reveal", Clamp(viewStart)))
+                    return;
             }
-            while (drawAgain);
         }
         finally
         {
-            drawing = false;
+            stripLock = false;
             if (!quiet)
                 await SetBusy(false);
         }
@@ -886,7 +1278,7 @@ public partial class Viewer : ComponentBase
         await module.InvokeVoidAsync("busy", on);
     }
 
-    private async Task DrawOnce()
+    private async Task DrawStrip(int ticket)
     {
         if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || paperWidth < 40)
             return;
@@ -894,9 +1286,17 @@ public partial class Viewer : ComponentBase
         var filter = new DisplayFilter(highPass, lowPass, notchHz);
         var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
         var visible = VisibleSeconds;
-        var start = Clamp(viewStart);
+        var shown = Clamp(viewStart);
+        var origin = Math.Max(0, shown - visible);
+        var span = Math.Min(recording.RecordedSpanSeconds - origin, visible * 3);
+        if (span < 0.05)
+            return;
+        var covered = Math.Min(visible, Math.Max(0, recording.RecordedSpanSeconds - shown));
+        if (origin + span < shown + covered)
+            origin = Math.Max(0, shown + covered - span);
+        var columns = Math.Max(paperWidth, (int)Math.Round(paperWidth * span / Math.Max(0.05, visible)));
         var waves = Shown.ToArray();
-        if (waves.Length == 0)
+        if (waves.Length == 0 || ticket != stripTicket)
             return;
 
         var frame = new DrawFrame
@@ -904,9 +1304,19 @@ public partial class Viewer : ComponentBase
             UvPerMm = uvPerMm,
             PxPerMm = PixelsPerMillimetre,
             PitchPx = pitchPx,
-            StartSeconds = start,
-            VisibleSeconds = visible,
+            StartSeconds = origin,
+            VisibleSeconds = span,
+            ViewSeconds = visible,
+            ShownSeconds = shown,
+            StripPixels = columns,
+            TraceHeight = pitchPx * waves.Length,
             Count = waves.Length,
+            Probes = probeMarks,
+            ProbeLanePx = ProbeLanePx,
+            TotalSeconds = recording.RecordedSpanSeconds,
+            CaliperUv = CaliperUv,
+            MmPerSec = mmPerSec,
+            Notes = NotePayloads(waves),
         };
         await module.InvokeVoidAsync("beginDraft", canvas, frame);
         var open = true;
@@ -914,10 +1324,15 @@ public partial class Viewer : ComponentBase
         {
             for (var i = 0; i < waves.Length; i++)
             {
-                var channel = RasterLead(waves[i], filter, pad, start, visible);
+                if (ticket != stripTicket)
+                    return;
+                var channel = RasterLead(waves[i], filter, pad, origin, span, columns);
                 await module.InvokeVoidAsync("draftChannel", i, channel.Lower, channel.Upper);
                 await Breathe();
             }
+
+            if (ticket != stripTicket)
+                return;
 
             if (!string.IsNullOrEmpty(stage.Id) && !string.IsNullOrEmpty(timebar.Id))
             {
@@ -927,8 +1342,16 @@ public partial class Viewer : ComponentBase
 
             await module.InvokeVoidAsync("commitDraft", canvas, CurrentMark());
             open = false;
+            if (ticket != stripTicket)
+                return;
+            stripOrigin = origin;
+            stripSpan = span;
+            if (HasProbes && !string.IsNullOrEmpty(probeLane.Id))
+                await module.InvokeVoidAsync("drawProbeLane", probeLane, frame);
             if (!string.IsNullOrEmpty(rulerCanvas.Id))
                 await module.InvokeVoidAsync("drawRuler", rulerCanvas, frame);
+            if (HasProbes && !string.IsNullOrEmpty(studyScale.Id))
+                await module.InvokeVoidAsync("drawStudyScale", studyScale, frame);
         }
         finally
         {
@@ -937,25 +1360,25 @@ public partial class Viewer : ComponentBase
         }
     }
 
-    private ChannelPayload RasterLead(TraceLead lead, DisplayFilter filter, double pad, double start, double visible)
+    private ChannelPayload RasterLead(TraceLead lead, DisplayFilter filter, double pad, double start, double seconds, int columns)
     {
         var rate = lead.SampleRateHz;
         var readStart = Math.Max(0, start - pad);
-        var readEnd = Math.Min(recording!.RecordedSpanSeconds, start + visible + pad);
+        var readEnd = Math.Min(recording!.RecordedSpanSeconds, start + seconds + pad);
         if (readEnd - readStart < 1e-6)
-            return Blank(paperWidth);
+            return Blank(columns);
 
         var samples = ReadLead(lead, filter, readStart, readEnd - readStart);
         var from = (int)Math.Round((start - readStart) * rate, MidpointRounding.AwayFromZero);
-        var count = (int)Math.Round(visible * rate, MidpointRounding.AwayFromZero);
+        var count = (int)Math.Round(seconds * rate, MidpointRounding.AwayFromZero);
         from = Math.Clamp(from, 0, samples.Length);
         count = Math.Clamp(count, 0, samples.Length - from);
-        var expected = Math.Max(count, (int)Math.Round(visible * rate, MidpointRounding.AwayFromZero));
+        var expected = Math.Max(count, (int)Math.Round(seconds * rate, MidpointRounding.AwayFromZero));
         var slice = new double[expected];
         Array.Fill(slice, double.NaN);
         if (count > 0)
             Array.Copy(samples, from, slice, 0, Math.Min(count, expected));
-        var raster = TraceRaster.Decimate(slice, paperWidth);
+        var raster = TraceRaster.Decimate(slice, columns);
         return new ChannelPayload
         {
             Lower = Box(raster.Lower),
@@ -971,6 +1394,8 @@ public partial class Viewer : ComponentBase
         held = buffer;
         fileName = name;
         viewStart = 0;
+        stripOrigin = -1;
+        stripSpan = 0;
         playing = false;
         playGeneration++;
         if (videoSeconds is not null)
@@ -981,9 +1406,14 @@ public partial class Viewer : ComponentBase
 
         reportOpen = false;
         reportDraft = new ReportDraft();
+        ApplyPassport();
         hiddenChannels.Clear();
         montage = Montage.Monopolar;
         ClearMark();
+        notes.Clear();
+        labelMenu = false;
+        waveTip = null;
+        ReadProbeMarks();
     }
 
     private double[] ReadLead(TraceLead lead, DisplayFilter filter, double start, double seconds)
@@ -1111,6 +1541,239 @@ public partial class Viewer : ComponentBase
         resizeRef?.Dispose();
     }
 
+    private const int ProbeLanePx = 22;
+
+    private const int ProbeLaneGapPx = 8;
+
+    private bool HasProbes => probeMarks.Length > 0;
+
+    private string ProbeLaneStyle => $"height:{ProbeLanePx.ToString(invariant)}px";
+
+    private string ProbeGapStyle => $"height:{(ProbeLanePx + ProbeLaneGapPx).ToString(invariant)}px";
+
+    private ProbeSpan[] probeMarks = [];
+
+    private NotePayload[] NotePayloads(TraceLead[] waves)
+    {
+        var list = new List<NotePayload>();
+        foreach (var note in notes)
+        {
+            var channel = -1;
+            if (note.Lead.Length > 0)
+            {
+                channel = Array.FindIndex(waves, lead => lead.Key == note.Lead);
+                if (channel < 0)
+                    continue;
+            }
+
+            list.Add(new NotePayload
+            {
+                Start = note.Start,
+                End = note.End,
+                Channel = channel,
+                Name = note.Name,
+                Circle = note.Circle,
+                Amplitude = note.Amplitude,
+                Top = note.Top,
+                Bottom = note.Bottom,
+            });
+        }
+
+        return list.ToArray();
+    }
+
+    private void OpenPrint()
+    {
+        printError = null;
+        printFromText = PrintClock(viewStart);
+        printToText = PrintClock(viewStart + VisibleSeconds);
+        printOpen = true;
+    }
+
+    private bool ScreenCrop => printScope is not ("probe" or "span" or "all");
+
+    private bool PrintFits => TryPrintSpan(out _, out var seconds) && (ScreenCrop || seconds <= 45 * 60);
+
+    private string PrintNote
+    {
+        get
+        {
+            if (!TryPrintSpan(out _, out var seconds))
+                return "Нечего печатать.";
+            if (ScreenCrop)
+            {
+                var page = TracePdf.PageSeconds(printLandscape, mmPerSec);
+                var speed = mmPerSec.ToString("0.##", russian);
+                var gain = uvPerMm.ToString("0.##", russian);
+                return VisibleSeconds <= page + 0.05
+                    ? $"С левого края экрана. {speed} мм/с и {gain} мкВ/мм, без растяжения. Весь экран влезает."
+                    : $"С левого края экрана. {speed} мм/с и {gain} мкВ/мм, без растяжения. На лист входит {page.ToString("0.#", russian)} с, правее лист кончается.";
+            }
+
+            if (seconds > 45 * 60)
+                return "Фрагмент длиннее 45 минут. На одном листе он сольётся. Выберите экран, пробу или более короткий промежуток.";
+            var fitted = TracePdf.FitMmPerSec(printLandscape, seconds, mmPerSec);
+            return fitted < mmPerSec - 0.05
+                ? $"Один лист. Чтобы всё поместилось, скорость на листе {fitted.ToString("0.#", russian)} мм/с."
+                : "Один лист, скорость как на экране.";
+        }
+    }
+
+    private bool TryPrintSpan(out double start, out double seconds)
+    {
+        start = 0;
+        seconds = 0;
+        if (recording is null)
+            return false;
+        switch (printScope)
+        {
+            case "probe" when printProbe >= 0 && printProbe < probeMarks.Length:
+                start = probeMarks[printProbe].Start;
+                seconds = probeMarks[printProbe].Seconds;
+                return seconds > 0;
+            case "span" when TryClock(printFromText, out start) && TryClock(printToText, out var end) && end > start:
+                seconds = Math.Min(recording.RecordedSpanSeconds, end) - Math.Min(recording.RecordedSpanSeconds, start);
+                start = Math.Min(start, recording.RecordedSpanSeconds);
+                return seconds > 0.05;
+            case "all":
+                seconds = recording.RecordedSpanSeconds;
+                return seconds > 0;
+            default:
+                start = viewStart;
+                var page = TracePdf.PageSeconds(printLandscape, mmPerSec) * 0.998;
+                var room = Math.Max(0, recording.RecordedSpanSeconds - start);
+                seconds = Math.Min(VisibleSeconds, Math.Min(room, page));
+                return seconds > 0.05;
+        }
+    }
+
+    private async Task DownloadTrace()
+    {
+        printError = null;
+        if (module is null || !TryPrintSpan(out var start, out var seconds) || !PrintFits)
+            return;
+
+        var waves = Shown.ToArray();
+        if (waves.Length == 0)
+            return;
+
+        await SetBusy(true);
+        await module.InvokeVoidAsync("breathe");
+        try
+        {
+            var filter = new DisplayFilter(highPass, lowPass, notchHz);
+            var strips = waves.Select(lead => new TraceStrip
+            {
+                Label = lead.Label,
+                SampleRateHz = lead.SampleRateHz,
+                Samples = ReadLead(lead, filter, start, seconds),
+            }).ToArray();
+            var patient = studyClientName?.Trim() ?? "";
+            var passport = PatientPassport.Line(studySex, studyAgeYears, studyAgeMonths);
+            if (passport.Length > 0)
+                patient = patient.Length == 0 ? passport : patient + ", " + passport;
+            var rate = waves[0].SampleRateHz;
+            var printSpeed = ScreenCrop ? mmPerSec : TracePdf.FitMmPerSec(printLandscape, seconds, mmPerSec);
+            var exam = $"{printSpeed.ToString("0.##", russian)} мм/с · {uvPerMm.ToString("0.##", russian)} мкВ/мм · {rate.ToString("0.##", russian)} Гц · ФВЧ {FilterText(highPass)} · ФНЧ {FilterText(lowPass)} · режектор {FilterText(notchHz)}";
+            var bytes = TracePdf.Create(
+                printLandscape,
+                patient,
+                exam,
+                start,
+                printSpeed,
+                uvPerMm,
+                CaliperUv,
+                strips,
+                protocolProbes,
+                NotePayloads(waves).Select(note => new TraceNote
+                {
+                    Start = note.Start,
+                    End = note.End,
+                    Channel = note.Channel,
+                    Name = note.Name,
+                    Circle = note.Circle,
+                    Amplitude = note.Amplitude,
+                    Top = note.Top,
+                    Bottom = note.Bottom,
+                }).ToArray());
+            await module.InvokeVoidAsync("downloadFile", "Лента ЭЭГ.pdf", bytes);
+            printOpen = false;
+        }
+        catch (Exception)
+        {
+            printError = "PDF не собрался.";
+        }
+        finally
+        {
+            await SetBusy(false);
+        }
+    }
+
+    private string FilterText(double? hz) => hz is null ? "выкл" : hz.Value.ToString("0.##", russian) + " Гц";
+
+    private static string PrintClock(double seconds)
+    {
+        var whole = Math.Max(0, (int)Math.Round(seconds));
+        return whole >= 3600
+            ? $"{whole / 3600}:{(whole / 60) % 60:00}:{whole % 60:00}"
+            : $"{whole / 60}:{whole % 60:00}";
+    }
+
+    private static bool TryClock(string text, out double seconds)
+    {
+        seconds = 0;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        var parts = text.Trim().Split(':');
+        if (parts.Length == 1)
+            return double.TryParse(parts[0].Replace(',', '.'), CultureInfo.InvariantCulture, out seconds) && seconds >= 0;
+        if (parts.Length is < 2 or > 3)
+            return false;
+        double total = 0;
+        foreach (var part in parts)
+        {
+            if (!int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var piece) || piece < 0)
+                return false;
+            total = total * 60 + piece;
+        }
+
+        seconds = total;
+        return true;
+    }
+
+    private ProtocolProbe[] protocolProbes = [];
+
+    private void ReadProbeMarks()
+    {
+        if (recording is null)
+        {
+            probeMarks = [];
+            protocolProbes = [];
+            return;
+        }
+
+        probeMarks = recording.ReadAnnotations()
+            .Where(item => item.DurationSeconds is double span && span > 0 && !string.IsNullOrWhiteSpace(item.Text))
+            .OrderBy(item => item.OnsetSeconds)
+            .Select(item => new ProbeSpan
+            {
+                Start = item.OnsetSeconds,
+                Seconds = item.DurationSeconds!.Value,
+                Name = item.Text.Trim(),
+            })
+            .ToArray();
+        protocolProbes = probeMarks
+            .Select(item => new ProtocolProbe(item.Name, item.Start, item.Seconds))
+            .ToArray();
+    }
+
+    private sealed class ProbeSpan
+    {
+        public double Start { get; set; }
+        public double Seconds { get; set; }
+        public string Name { get; set; } = "";
+    }
+
     private sealed class DrawFrame
     {
         public double UvPerMm { get; set; }
@@ -1118,9 +1781,52 @@ public partial class Viewer : ComponentBase
         public double PitchPx { get; set; }
         public double StartSeconds { get; set; }
         public double VisibleSeconds { get; set; }
+        public double ViewSeconds { get; set; }
+        public double ShownSeconds { get; set; }
+        public int StripPixels { get; set; }
+        public double TraceHeight { get; set; }
         public int Count { get; set; }
         public ChannelPayload[] Channels { get; set; } = [];
         public MarkPayload? Mark { get; set; }
+        public ProbeSpan[] Probes { get; set; } = [];
+        public int ProbeLanePx { get; set; }
+        public double TotalSeconds { get; set; }
+        public double CaliperUv { get; set; }
+        public double MmPerSec { get; set; }
+        public NotePayload[] Notes { get; set; } = [];
+    }
+
+    private sealed class NotePayload
+    {
+        public double Start { get; set; }
+        public double End { get; set; }
+        public int Channel { get; set; } = -1;
+        public string Name { get; set; } = "";
+        public bool Circle { get; set; }
+        public double Amplitude { get; set; }
+        public double Top { get; set; }
+        public double Bottom { get; set; }
+    }
+
+    private sealed class TapeNote
+    {
+        public double Start { get; set; }
+        public double End { get; set; }
+        public string Lead { get; set; } = "";
+        public string Name { get; set; } = "";
+        public bool Circle { get; set; }
+        public double Amplitude { get; set; }
+        public double Top { get; set; }
+        public double Bottom { get; set; }
+    }
+
+    private readonly record struct GlanceHit(WaveAt? Wave, double Origin, AxisSpan? Axis);
+
+    private sealed class CrossPayload
+    {
+        public int Channel { get; set; }
+        public double StartSeconds { get; set; }
+        public double EndSeconds { get; set; }
     }
 
     private sealed class MarkPayload
@@ -1129,6 +1835,8 @@ public partial class Viewer : ComponentBase
         public double EndSeconds { get; set; }
         public int Channel { get; set; }
         public string? Text { get; set; }
+        public double Top { get; set; }
+        public double Bottom { get; set; }
     }
 
     private sealed class ChannelPayload

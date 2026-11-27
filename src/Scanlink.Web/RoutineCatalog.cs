@@ -147,6 +147,8 @@ public sealed class ReportDraft
 
     public int Age { get; set; }
 
+    public int AgeMonths { get; set; }
+
     public string Diagnosis { get; set; } = "";
 
     public string Conclusion { get; set; } = "";

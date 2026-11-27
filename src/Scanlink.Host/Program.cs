@@ -145,13 +145,29 @@ app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door, Telegram
 
     await using var stream = file.OpenReadStream();
     var login = http.User.Identity!.Name!;
+    var ageText = form["ageYears"].ToString();
+    if (!int.TryParse(ageText.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var ageYears))
+        return AsStudyFault(StudyFault.Age);
+    int? ageMonths = null;
+    if (ageYears < 2)
+    {
+        var monthText = form["ageMonths"].ToString();
+        if (!int.TryParse(monthText.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var months))
+            return AsStudyFault(StudyFault.Age);
+        ageMonths = months;
+    }
+
     var result = door.SubmitStudy(
         login,
         form["name"].ToString(),
         file.FileName,
         stream,
         form["note"].ToString(),
-        DateTimeOffset.UtcNow);
+        DateTimeOffset.UtcNow,
+        form["sex"].ToString(),
+        ageYears,
+        ageMonths,
+        form["diagnosis"].ToString());
     if (result.Fault != StudyFault.None)
         return AsStudyFault(result.Fault);
     if (result.Card is not null)
@@ -308,6 +324,9 @@ static IResult AsStudyFault(StudyFault fault) => fault switch
     StudyFault.Price => Results.Json(new { error = "price" }, statusCode: StatusCodes.Status400BadRequest),
     StudyFault.Wait => Results.Json(new { error = "wait" }, statusCode: StatusCodes.Status400BadRequest),
     StudyFault.Amount => Results.Json(new { error = "amount" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Sex => Results.Json(new { error = "sex" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Age => Results.Json(new { error = "age" }, statusCode: StatusCodes.Status400BadRequest),
+    StudyFault.Diagnosis => Results.Json(new { error = "diagnosis" }, statusCode: StatusCodes.Status400BadRequest),
     _ => Results.NotFound(),
 };
 

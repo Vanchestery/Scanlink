@@ -44,6 +44,13 @@
                         <strong>@Draft.Age</strong>
                         <button type="button" @onclick="IncreaseAge">+</button>
                         <span>лет</span>
+                        @if (Draft.Age < 2)
+                        {
+                            <button type="button" @onclick="DecreaseMonths">−</button>
+                            <strong>@Draft.AgeMonths</strong>
+                            <button type="button" @onclick="IncreaseMonths">+</button>
+                            <span>мес.</span>
+                        }
                     </div>
                     <p class="hint">На момент обследования</p>
                     <h3>Медицинские данные</h3>
@@ -105,9 +112,15 @@
             else
             {
                 <footer class="report-actions">
-                    <button type="button" class="button" @onclick="PrintProtocol">Печать</button>
+                    <button type="button" class="button" @onclick="DownloadPdf">Скачать PDF</button>
+                    <button type="button" class="button ghost" @onclick="PrintProtocol">Печать</button>
                     <button type="button" class="button ghost" @onclick="Back">Назад</button>
                 </footer>
+                @if (pdfError is not null)
+                {
+                    <p class="error">@pdfError</p>
+                }
+                <p class="hint">PDF скачивается на этот компьютер и на сервер не уходит.</p>
                 <article class="protocol-sheet">
                     <header class="protocol-head">
                         <div>
@@ -125,9 +138,20 @@
                         <dl>
                             <dt>ФИО</dt><dd>@Show(Draft.PatientName)</dd>
                             <dt>Пол</dt><dd>@Show(Draft.Sex)</dd>
-                            <dt>Возраст, лет</dt><dd>@Draft.Age</dd>
+                            <dt>Возраст</dt><dd>@PatientPassport.Phrase(Draft.Age, Draft.AgeMonths)</dd>
                             <dt>Диагноз</dt><dd>@Show(Draft.Diagnosis)</dd>
                         </dl>
+                    }
+                    @if (Probes.Count > 0)
+                    {
+                        <h3>Пробы</h3>
+                        <p>@ProtocolPdf.ProbeLead</p>
+                        <ul class="protocol-probes">
+                            @foreach (var probe in Probes)
+                            {
+                                <li><span>@probe.Name</span><span>@ProtocolPdf.Interval(probe)</span></li>
+                            }
+                        </ul>
                     }
                     <h3>@Draft.Catalog.Title</h3>
                     @foreach (var group in Draft.Catalog.Groups)

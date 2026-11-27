@@ -314,6 +314,80 @@ header {
     margin-bottom: 16px;
 }
 
+.client-page .report-sex {
+    margin: 12px 0 8px;
+}
+
+.org-title {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 16px;
+}
+
+.org-title h1,
+.org-title p {
+    margin: 0;
+}
+
+.org-title p {
+    font-weight: 600;
+}
+
+.name-fields {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 12px;
+}
+
+.name-fields label {
+    display: block;
+    margin: 12px 0 8px;
+}
+
+.study-facts {
+    margin: 0;
+}
+
+.study-facts div {
+    display: grid;
+    grid-template-columns: 11rem 1fr;
+    gap: 8px;
+    margin: 0 0 4px;
+}
+
+.study-facts dt {
+    margin: 0;
+    color: #6b7785;
+}
+
+.study-facts dd {
+    margin: 0;
+    white-space: pre-wrap;
+}
+
+.pane form {
+    max-width: 40rem;
+}
+
+.pane form > label:not(.button),
+.pane form .name-fields label {
+    display: block;
+    margin: 12px 0 8px;
+}
+
+.pane form textarea,
+.pane form input,
+.client-page .name-fields input {
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid #c5d0dc;
+    border-radius: 4px;
+    padding: 6px 8px;
+    font: inherit;
+}
+
 .client-page form > label:not(.button) {
     display: block;
     margin: 12px 0 8px;
@@ -559,10 +633,15 @@ header {
 
 .study-box {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
-    align-items: end;
+    max-width: 40rem;
     margin-top: 8px;
+}
+
+.study-box .button {
+    align-self: flex-start;
 }
 
 .study-box label {
@@ -726,6 +805,7 @@ select {
     flex: 1;
     min-height: 0;
     overflow: hidden;
+    overflow-anchor: none;
     background: #f3edd6;
 }
 
@@ -741,12 +821,15 @@ select {
 .sheet {
     display: flex;
     align-items: flex-start;
+    justify-content: flex-start;
     height: 100%;
+    overflow-anchor: none;
 }
 
 .labels {
     width: 92px;
     flex: none;
+    align-self: flex-start;
     position: sticky;
     left: 0;
     z-index: 1;
@@ -765,15 +848,27 @@ select {
     color: #3d4a5c;
 }
 
+.probe-gap {
+    flex: none;
+}
+
 .paper {
     flex: 1;
     min-width: 0;
+    align-self: flex-start;
+}
+
+canvas.probe-lane {
+    width: 100%;
+    margin-bottom: 8px;
+    cursor: default;
+    pointer-events: none;
 }
 
 canvas {
     display: block;
-    touch-action: pan-y;
-    cursor: grab;
+    touch-action: none;
+    cursor: default;
 }
 
 canvas.ruler {
@@ -839,6 +934,137 @@ canvas.ruler {
 .time-paper canvas {
     cursor: default;
     touch-action: auto;
+}
+
+.study-scale {
+    position: relative;
+    height: 18px;
+    margin-top: 6px;
+}
+
+.study-scale canvas {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    width: 100%;
+    height: 18px;
+    border-radius: 9px;
+    pointer-events: none;
+}
+
+.study-scale .scrub {
+    position: relative;
+    z-index: 1;
+    height: 18px;
+    margin: 0;
+    background: transparent;
+    appearance: none;
+}
+
+.study-scale .scrub::-webkit-slider-runnable-track {
+    height: 18px;
+    background: transparent;
+    border: none;
+}
+
+.study-scale .scrub::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: 2px;
+    border: none;
+    border-radius: 50%;
+    background: #1b6ec2;
+    cursor: pointer;
+}
+
+.study-scale .scrub::-moz-range-track {
+    height: 18px;
+    background: transparent;
+    border: none;
+}
+
+.study-scale .scrub::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: none;
+    border-radius: 50%;
+    background: #1b6ec2;
+    cursor: pointer;
+}
+
+.probe-tip {
+    position: fixed;
+    z-index: 40;
+    padding: 3px 8px;
+    border-radius: 4px;
+    background: #1c2430;
+    color: white;
+    font: 12px/1.3 "Segoe UI", sans-serif;
+    pointer-events: none;
+}
+
+.wave-tip {
+    position: fixed;
+    z-index: 45;
+    padding: 4px 8px;
+    border: 1px solid #d5dde6;
+    border-radius: 6px;
+    background: white;
+    color: #1c2430;
+    font: 13px/1.3 "Segoe UI", sans-serif;
+    pointer-events: none;
+    box-shadow: 0 4px 14px rgba(16, 24, 40, 0.12);
+}
+
+.label-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+}
+
+.label-menu {
+    position: fixed;
+    z-index: 56;
+    min-width: 240px;
+    padding: 4px;
+    background: white;
+    border: 1px solid #d5dde6;
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(16, 24, 40, 0.12);
+}
+
+.label-menu button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    background: transparent;
+    border-radius: 6px;
+    padding: 7px 8px;
+}
+
+.label-menu button:hover {
+    background: #f4f7fb;
+}
+
+.label-menu .label-group {
+    padding: 8px 8px 2px;
+    color: #667085;
+    font-size: 12px;
+}
+
+.label-menu .remove {
+    color: #9a3412;
+}
+
+.print-pick {
+    width: min(32rem, 100%);
+}
+
+.print-pick select, .print-pick input {
+    margin: 4px 0 8px;
 }
 
 .caliper {
@@ -1153,6 +1379,26 @@ canvas.ruler {
     grid-template-columns: minmax(180px, 1fr) minmax(180px, 1.2fr);
     gap: 6px 16px;
     margin: 8px 0 0;
+}
+
+.protocol-probes {
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+}
+
+.protocol-probes li {
+    display: flex;
+    gap: 12px;
+    margin: 3px 0;
+}
+
+.protocol-probes li::before {
+    content: "–";
+}
+
+.protocol-probes span:last-child {
+    color: #3d4a5c;
 }
 
 .protocol-sheet dt {

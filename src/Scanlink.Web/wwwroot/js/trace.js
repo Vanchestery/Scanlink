@@ -402,6 +402,9 @@ export function capture(element, pointerId) {
 
 let cachedCanvas = null;
 let cachedFrame = null;
+let strip = null;
+let rulerCanvas = null;
+let probeCanvas = null;
 
 export function busy(on) {
     document.querySelector(".busy")?.classList.toggle("on", !!on);
@@ -409,6 +412,16 @@ export function busy(on) {
 
 export function breathe() {
     return new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
+export function downloadFile(name, bytes) {
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const link = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = name;
+    link.click();
+    URL.revokeObjectURL(url);
 }
 
 export function printProtocol() {
@@ -467,6 +480,12 @@ export function printPage() {
 }
 
 export function moveMark(mark) {
+    if (strip && cachedCanvas) {
+        strip.mark = mark || null;
+        revealAt(cachedCanvas, strip.shown);
+        return;
+    }
+
     if (!cachedCanvas || !cachedFrame) {
         return;
     }
@@ -475,9 +494,75 @@ export function moveMark(mark) {
     paint(cachedCanvas, cachedFrame);
 }
 
+export function showCross(span) {
+    const start = span && Number(span.startSeconds ?? span.StartSeconds);
+    const end = span && Number(span.endSeconds ?? span.EndSeconds);
+    const channel = span && Number(span.channel ?? span.Channel);
+    const cross = Number.isFinite(start) && Number.isFinite(end) && Number.isFinite(channel)
+        ? { startSeconds: start, endSeconds: end, channel }
+        : null;
+    if (strip && cachedCanvas) {
+        strip.cross = cross;
+        revealAt(cachedCanvas, strip.shown);
+        return;
+    }
+
+    if (!cachedCanvas || !cachedFrame) {
+        return;
+    }
+
+    cachedFrame.cross = cross;
+    paint(cachedCanvas, cachedFrame);
+}
+
+export function reveal(startSeconds) {
+    if (!strip || !cachedCanvas) {
+        return false;
+    }
+
+    return revealAt(cachedCanvas, Number(startSeconds));
+}
+
 let draft = null;
+let probes = [];
+let rulerFrame = null;
+
+const probePalette = ["#1d6b52", "#1d4e89", "#9a3412", "#6b3fa0", "#0f766e", "#a16207", "#9f1239", "#3f6212"];
+
+export function setProbes(items) {
+    probes = Array.isArray(items) ? items.flatMap((item) => {
+        if (!item) {
+            return [];
+        }
+
+        const start = Number(item.start ?? item.Start);
+        const seconds = Number(item.seconds ?? item.Seconds);
+        const name = item.name ?? item.Name;
+        if (!(seconds > 0) || !name) {
+            return [];
+        }
+
+        return [{ start, seconds, name: String(name) }];
+    }) : [];
+}
+
+function adoptProbes(frame) {
+    const items = frame && (frame.probes || frame.Probes);
+    if (Array.isArray(items)) {
+        setProbes(items);
+    }
+}
+
+function probeColor(index) {
+    return probePalette[index % probePalette.length];
+}
+
+function probeX(frame, width, seconds) {
+    return ((seconds - frame.startSeconds) / frame.visibleSeconds) * width;
+}
 
 export function beginDraft(canvas, frame) {
+    adoptProbes(frame);
     const size = paperSize(canvas, frame);
     const buffer = document.createElement("canvas");
     buffer.width = Math.floor(size.width * size.dpr);
@@ -493,6 +578,9 @@ export function beginDraft(canvas, frame) {
         count: channelCount(frame),
         channels: [],
         mark: null,
+        caliperUv: numberOf(frame, "caliperUv", "CaliperUv"),
+        mmPerSec: numberOf(frame, "mmPerSec", "MmPerSec") || 30,
+        notes: readNotes(frame),
     };
     drawPaper(ctx, size, draftFrame);
     draft = { buffer, ctx, size, frame: draftFrame };
@@ -517,17 +605,26 @@ export function commitDraft(canvas, mark) {
         return;
     }
 
-    const { buffer, size, frame } = draft;
+    const { buffer, ctx, size, frame } = draft;
     frame.mark = mark || null;
     draft = null;
-    place(canvas, size);
-    const ctx = canvas.getContext("2d");
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(buffer, 0, 0);
-    ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
-    drawMark(ctx, size, frame);
+    drawProbes(ctx, size, frame);
+    drawNotes(ctx, size, frame);
     cachedCanvas = canvas;
     cachedFrame = frame;
+    const viewSeconds = numberOf(frame, "viewSeconds", "ViewSeconds") || frame.visibleSeconds;
+    const shown = numberOf(frame, "shownSeconds", "ShownSeconds");
+    strip = {
+        buffer,
+        size,
+        frame,
+        viewWidth: size.viewWidth || size.width,
+        viewSeconds,
+        shown,
+        mark: frame.mark,
+        cross: null,
+    };
+    revealAt(canvas, shown);
 }
 
 export function draw(canvas, frame) {
@@ -538,11 +635,87 @@ export function draw(canvas, frame) {
 
 function paperSize(canvas, frame) {
     const dpr = window.devicePixelRatio || 1;
-    const width = Math.max(1, canvas.parentElement.clientWidth);
+    const viewWidth = Math.max(1, canvas.parentElement.clientWidth);
+    const stripPixels = numberOf(frame, "stripPixels", "StripPixels");
+    const width = stripPixels > 0 ? stripPixels : viewWidth;
     const pitch = frame.pitchPx;
     const count = channelCount(frame);
-    const height = Math.max(pitch, count * pitch);
-    return { dpr, width, height, pitch, count };
+    const trace = numberOf(frame, "traceHeight", "TraceHeight");
+    const height = trace > 0 ? trace : Math.max(pitch, count * pitch);
+    return { dpr, width, height, pitch, count, viewWidth };
+}
+
+function asView(frame, startSeconds) {
+    const viewSeconds = numberOf(frame, "viewSeconds", "ViewSeconds");
+    if (!(viewSeconds > 0)) {
+        return frame;
+    }
+
+    return Object.assign({}, frame, {
+        startSeconds,
+        visibleSeconds: viewSeconds,
+    });
+}
+
+function revealAt(canvas, startSeconds) {
+    if (!strip || !Number.isFinite(startSeconds)) {
+        return false;
+    }
+
+    const frame = strip.frame;
+    const viewSeconds = strip.viewSeconds;
+    const end = frame.startSeconds + frame.visibleSeconds;
+    if (startSeconds < frame.startSeconds - 0.03 || startSeconds + viewSeconds > end + 0.08) {
+        return false;
+    }
+
+    const viewWidth = strip.viewWidth;
+    const size = strip.size;
+    const take = Math.max(0, Math.min(viewSeconds, end - startSeconds));
+    const sx = frame.visibleSeconds > 0 ? ((startSeconds - frame.startSeconds) / frame.visibleSeconds) * size.width : 0;
+    const sourceWidth = Math.min(size.width - sx, frame.visibleSeconds > 0 ? (take / frame.visibleSeconds) * size.width : viewWidth);
+    const destWidth = viewSeconds > 0 ? (take / viewSeconds) * viewWidth : viewWidth;
+    const viewSize = { dpr: size.dpr, width: viewWidth, height: size.height, pitch: size.pitch, count: size.count };
+    const pxW = Math.floor(viewWidth * size.dpr);
+    const pxH = Math.floor(size.height * size.dpr);
+    if (canvas.width !== pxW || canvas.height !== pxH) {
+        place(canvas, viewSize);
+    } else {
+        canvas.style.width = viewWidth + "px";
+        canvas.style.height = size.height + "px";
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
+    ctx.fillStyle = "#f3edd6";
+    ctx.fillRect(0, 0, viewWidth, size.height);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(
+        strip.buffer,
+        sx * size.dpr,
+        0,
+        Math.max(1, sourceWidth * size.dpr),
+        size.height * size.dpr,
+        0,
+        0,
+        Math.max(1, destWidth * size.dpr),
+        size.height * size.dpr);
+    const view = asView(frame, startSeconds);
+    view.viewSeconds = 0;
+    view.ViewSeconds = 0;
+    view.mark = strip.mark;
+    view.cross = strip.cross;
+    ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
+    drawCalipers(ctx, viewSize, view);
+    drawMark(ctx, viewSize, view);
+    drawCross(ctx, viewSize, view);
+    strip.shown = startSeconds;
+    if (rulerCanvas) {
+        drawRuler(rulerCanvas, view);
+    }
+    if (probeCanvas) {
+        drawProbeLane(probeCanvas, view);
+    }
+    return true;
 }
 
 function channelCount(frame) {
@@ -558,13 +731,18 @@ function place(canvas, size) {
 }
 
 function paint(canvas, frame) {
+    adoptProbes(frame);
     const size = paperSize(canvas, frame);
     place(canvas, size);
     const ctx = canvas.getContext("2d");
     ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
     drawPaper(ctx, size, frame);
     frame.channels.forEach((channel, index) => drawTrace(ctx, size, frame, channel, index));
+    drawProbes(ctx, size, frame);
+    drawNotes(ctx, size, frame);
+    drawCalipers(ctx, size, frame);
     drawMark(ctx, size, frame);
+    drawCross(ctx, size, frame);
 }
 
 function drawPaper(ctx, size, frame) {
@@ -633,19 +811,161 @@ function drawTrace(ctx, size, frame, channel, index) {
     ctx.stroke();
 }
 
+function numberOf(frame, camel, pascal) {
+    const value = Number(frame && (frame[camel] ?? frame[pascal]));
+    return Number.isFinite(value) ? value : 0;
+}
+
+function readNotes(frame) {
+    const items = frame && (frame.notes || frame.Notes);
+    if (!Array.isArray(items)) {
+        return [];
+    }
+
+    return items.flatMap((item) => {
+        if (!item) {
+            return [];
+        }
+
+        const start = Number(item.start ?? item.Start);
+        const end = Number(item.end ?? item.End);
+        if (!Number.isFinite(start) || !Number.isFinite(end)) {
+            return [];
+        }
+
+        return [{
+            start,
+            end,
+            channel: Number(item.channel ?? item.Channel ?? -1),
+            name: String(item.name ?? item.Name ?? ""),
+            circle: Boolean(item.circle ?? item.Circle),
+            amplitude: Number(item.amplitude ?? item.Amplitude) || 0,
+            top: Number(item.top ?? item.Top) || 0,
+            bottom: Number(item.bottom ?? item.Bottom) || 0,
+        }];
+    });
+}
+
+function drawCalipers(ctx, size, frame) {
+    const uv = frame.caliperUv;
+    if (!(uv > 0) || !frame.uvPerMm || !size.count) {
+        return;
+    }
+
+    const { width, pitch, count } = size;
+    const pxPerUv = frame.pxPerMm / frame.uvPerMm;
+    const bar = uv * pxPerUv;
+    const x = width - 14;
+    ctx.save();
+    ctx.strokeStyle = "#1a1a1a";
+    ctx.fillStyle = "#1a1a1a";
+    ctx.lineWidth = 1.25;
+    ctx.font = "11px Segoe UI, sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let index = 0; index < count; index++) {
+        const baseline = index * pitch + pitch / 2;
+        ctx.beginPath();
+        ctx.moveTo(x, baseline);
+        ctx.lineTo(x, baseline - bar);
+        ctx.moveTo(x - 4, baseline);
+        ctx.lineTo(x + 4, baseline);
+        ctx.moveTo(x - 4, baseline - bar);
+        ctx.lineTo(x + 4, baseline - bar);
+        ctx.stroke();
+    }
+
+    const last = (count - 1) * pitch + pitch / 2;
+    ctx.fillText(Math.round(uv) + " мкВ", x - 8, last);
+    const second = frame.pxPerMm * (frame.mmPerSec || 30);
+    const y = count * pitch - 8;
+    ctx.beginPath();
+    ctx.moveTo(width - 18 - second, y);
+    ctx.lineTo(width - 18, y);
+    ctx.moveTo(width - 18 - second, y - 3);
+    ctx.lineTo(width - 18 - second, y + 3);
+    ctx.moveTo(width - 18, y - 3);
+    ctx.lineTo(width - 18, y + 3);
+    ctx.stroke();
+    ctx.textBaseline = "bottom";
+    ctx.fillText("1 с", width - 22, y - 4);
+    ctx.restore();
+}
+
+function drawNotes(ctx, size, frame) {
+    const notes = frame.notes || [];
+    if (!notes.length || !frame.visibleSeconds) {
+        return;
+    }
+
+    const { width, height } = size;
+    ctx.save();
+    notes.forEach((note) => {
+        const x0 = probeX(frame, width, note.start);
+        const x1 = probeX(frame, width, note.end);
+        const left = Math.min(x0, x1);
+        const box = Math.max(Math.abs(x1 - x0), 2);
+        if (left > width || left + box < 0) {
+            return;
+        }
+
+        ctx.fillStyle = "rgba(244, 196, 160, 0.45)";
+        ctx.fillRect(left, 0, box, height);
+        const frameTop = note.bottom > note.top ? note.top * height : 0;
+        if (note.bottom > note.top) {
+            ctx.strokeStyle = "#000000";
+            ctx.lineWidth = 1.75;
+            strokeFrame(ctx, left, frameTop, frameTop + (note.bottom - note.top) * height, box);
+        }
+
+        if (!note.name) {
+            return;
+        }
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(left, 0, box, height);
+        ctx.clip();
+        ctx.fillStyle = "#9a3412";
+        ctx.font = "12px Segoe UI, sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        ctx.translate(left + 13, frameTop + 8);
+        ctx.rotate(Math.PI / 2);
+        ctx.fillText(note.name, 0, 0);
+        ctx.restore();
+    });
+    ctx.restore();
+}
+
 function drawMark(ctx, size, frame) {
     const mark = frame.mark;
     if (!mark) {
         return;
     }
 
-    const { width, pitch } = size;
+    const { width, pitch, height } = size;
     const seconds = frame.visibleSeconds;
 
     const x0 = ((mark.startSeconds - frame.startSeconds) / seconds) * width;
     const x1 = ((mark.endSeconds - frame.startSeconds) / seconds) * width;
     const left = Math.min(x0, x1);
     const box = Math.max(Math.abs(x1 - x0), 1);
+    if (mark.channel < 0) {
+        ctx.save();
+        ctx.fillStyle = "rgba(244, 196, 160, 0.38)";
+        ctx.fillRect(left, 0, box, height);
+        const y0 = Number(mark.top ?? mark.Top);
+        const y1 = Number(mark.bottom ?? mark.Bottom);
+        if (Number.isFinite(y0) && Number.isFinite(y1)) {
+            ctx.strokeStyle = "#000000";
+            ctx.lineWidth = 1.75;
+            strokeFrame(ctx, left, y0, y1, box, pitch);
+        }
+        ctx.restore();
+        return;
+    }
+
     const top = mark.channel * pitch;
     ctx.save();
     ctx.strokeStyle = "#9a3412";
@@ -670,7 +990,224 @@ function drawMark(ctx, size, frame) {
     ctx.restore();
 }
 
+function strokeFrame(ctx, x, y0, y1, width, pitch) {
+    let top = Math.min(y0, y1);
+    let height = Math.abs(y1 - y0);
+    if (pitch && height < pitch * 0.45) {
+        top = (y0 + y1) / 2 - pitch / 2;
+        height = pitch;
+    }
+
+    height = Math.max(10, height);
+    const radius = Math.min(14, width / 2, height / 2);
+    ctx.beginPath();
+    ctx.roundRect(x + 0.5, top + 0.5, Math.max(2, width), height, radius);
+    ctx.stroke();
+}
+
+function drawCross(ctx, size, frame) {
+    const cross = frame.cross;
+    if (!cross || !frame.visibleSeconds || cross.channel < 0 || cross.channel >= size.count) {
+        return;
+    }
+
+    const { width, pitch } = size;
+    const x0 = ((cross.startSeconds - frame.startSeconds) / frame.visibleSeconds) * width;
+    const x1 = ((cross.endSeconds - frame.startSeconds) / frame.visibleSeconds) * width;
+    const y = cross.channel * pitch + pitch / 2;
+    ctx.save();
+    ctx.strokeStyle = "#1f8a3b";
+    ctx.lineWidth = 2.25;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(x0, y);
+    ctx.lineTo(x1, y);
+    ctx.stroke();
+    ctx.restore();
+}
+
+function probeSpan(frame, width, probe) {
+    const x0 = probeX(frame, width, probe.start);
+    const x1 = probeX(frame, width, probe.start + probe.seconds);
+    return {
+        x0,
+        x1,
+        left: Math.max(0, Math.min(x0, x1)),
+        right: Math.min(width, Math.max(x0, x1)),
+    };
+}
+
+function drawProbes(ctx, size, frame) {
+    if (!probes.length || !frame.visibleSeconds) {
+        return;
+    }
+
+    const { width, height } = size;
+    ctx.save();
+    ctx.lineWidth = 1.5;
+    probes.forEach((probe, index) => {
+        const span = probeSpan(frame, width, probe);
+        if (span.right - span.left < 0.5) {
+            return;
+        }
+
+        ctx.strokeStyle = probeColor(index);
+        ctx.beginPath();
+        if (span.x0 >= 0 && span.x0 <= width) {
+            ctx.moveTo(Math.round(span.x0) + 0.5, 0);
+            ctx.lineTo(Math.round(span.x0) + 0.5, height);
+        }
+        if (span.x1 >= 0 && span.x1 <= width) {
+            ctx.moveTo(Math.round(span.x1) + 0.5, 0);
+            ctx.lineTo(Math.round(span.x1) + 0.5, height);
+        }
+        ctx.stroke();
+    });
+    ctx.restore();
+}
+
+export function drawProbeLane(canvas, frame) {
+    probeCanvas = canvas;
+    if (numberOf(frame, "viewSeconds", "ViewSeconds") > 0) {
+        frame = asView(frame, numberOf(frame, "shownSeconds", "ShownSeconds"));
+    }
+    adoptProbes(frame);
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(1, canvas.parentElement.clientWidth);
+    const height = frame.probeLanePx || 22;
+    canvas.style.width = width + "px";
+    canvas.style.height = height + "px";
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = "#f3edd6";
+    ctx.fillRect(0, 0, width, height);
+    if (!probes.length || !frame.visibleSeconds) {
+        return;
+    }
+
+    ctx.font = "12px Segoe UI, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 1.5;
+    probes.forEach((probe, index) => {
+        const span = probeSpan(frame, width, probe);
+        if (span.right - span.left < 0.5) {
+            return;
+        }
+
+        const color = probeColor(index);
+        ctx.fillStyle = color + "33";
+        ctx.fillRect(span.left, 0, span.right - span.left, height);
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        if (span.x0 >= 0 && span.x0 <= width) {
+            ctx.moveTo(Math.round(span.x0) + 0.5, 0);
+            ctx.lineTo(Math.round(span.x0) + 0.5, height);
+        }
+        if (span.x1 >= 0 && span.x1 <= width) {
+            ctx.moveTo(Math.round(span.x1) + 0.5, 0);
+            ctx.lineTo(Math.round(span.x1) + 0.5, height);
+        }
+        ctx.stroke();
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(span.left, 0, span.right - span.left, height);
+        ctx.clip();
+        const text = probe.name;
+        const tw = ctx.measureText(text).width;
+        let x = Math.max(span.left + 6, 6);
+        if (x + tw > span.right - 4) {
+            x = Math.max(span.left + 4, span.right - tw - 4);
+        }
+        ctx.fillStyle = "rgba(255, 252, 245, 0.94)";
+        ctx.fillRect(x - 3, 3, tw + 6, height - 6);
+        ctx.fillStyle = color;
+        ctx.textAlign = "left";
+        ctx.fillText(text, x, height / 2);
+        ctx.restore();
+    });
+}
+
+function drawRulerProbes(ctx, width, height, frame) {
+    if (!probes.length || !frame.visibleSeconds) {
+        return;
+    }
+
+    probes.forEach((probe, index) => {
+        const x0 = probeX(frame, width, probe.start);
+        const x1 = probeX(frame, width, probe.start + probe.seconds);
+        const left = Math.max(0, Math.min(x0, x1));
+        const right = Math.min(width, Math.max(x0, x1));
+        if (right - left < 0.5) {
+            return;
+        }
+
+        ctx.fillStyle = probeColor(index) + "66";
+        ctx.fillRect(left, 0, right - left, height);
+    });
+}
+
+function probeAt(frame, width, x) {
+    if (!frame || !frame.visibleSeconds) {
+        return null;
+    }
+
+    const seconds = frame.startSeconds + (x / width) * frame.visibleSeconds;
+    for (let index = probes.length - 1; index >= 0; index--) {
+        const probe = probes[index];
+        if (seconds >= probe.start && seconds <= probe.start + probe.seconds) {
+            return probe.name;
+        }
+    }
+
+    return null;
+}
+
+function showProbeTip(text, x, y) {
+    let tip = document.querySelector(".probe-tip");
+    if (!tip) {
+        tip = document.createElement("div");
+        tip.className = "probe-tip";
+        document.body.appendChild(tip);
+    }
+
+    if (!text) {
+        tip.hidden = true;
+        return;
+    }
+
+    tip.hidden = false;
+    tip.textContent = text;
+    tip.style.left = Math.round(x + 12) + "px";
+    tip.style.top = Math.round(y - 28) + "px";
+}
+
+function watchProbeTip(canvas) {
+    if (canvas.dataset.probeTip) {
+        return;
+    }
+
+    canvas.dataset.probeTip = "1";
+    canvas.addEventListener("mousemove", (event) => {
+        const width = canvas.getBoundingClientRect().width || 1;
+        const name = probeAt(rulerFrame, width, event.offsetX);
+        showProbeTip(name, event.clientX, event.clientY);
+    });
+    canvas.addEventListener("mouseleave", () => showProbeTip("", 0, 0));
+}
+
 export function drawRuler(canvas, frame) {
+    rulerCanvas = canvas;
+    if (numberOf(frame, "viewSeconds", "ViewSeconds") > 0) {
+        frame = asView(frame, numberOf(frame, "shownSeconds", "ShownSeconds"));
+    }
+    adoptProbes(frame);
+    rulerFrame = frame;
+    watchProbeTip(canvas);
     const dpr = window.devicePixelRatio || 1;
     const width = Math.max(1, canvas.parentElement.clientWidth);
     const height = 22;
@@ -685,6 +1222,7 @@ export function drawRuler(canvas, frame) {
     ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = "#f7f4ea";
     ctx.fillRect(0, 0, width, height);
+    drawRulerProbes(ctx, width, height, frame);
 
     const seconds = frame.visibleSeconds;
     const step = seconds > 40 ? 5 : 1;
@@ -706,6 +1244,96 @@ export function drawRuler(canvas, frame) {
         }
     }
     ctx.stroke();
+}
+
+export function drawStudyScale(canvas, frame) {
+    adoptProbes(frame);
+    const duration = frame.totalSeconds || frame.TotalSeconds || 0;
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(1, canvas.parentElement.clientWidth);
+    const height = 18;
+    canvas.style.width = width + "px";
+    canvas.style.height = height + "px";
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = "#e7dcc0";
+    ctx.fillRect(0, 0, width, height);
+    if (duration > 0) {
+        probes.forEach((probe, index) => {
+            const x0 = (probe.start / duration) * width;
+            const x1 = ((probe.start + probe.seconds) / duration) * width;
+            const left = Math.max(0, Math.min(x0, x1));
+            const right = Math.min(width, Math.max(x0, x1));
+            if (right - left < 0.5) {
+                return;
+            }
+
+            ctx.fillStyle = probeColor(index);
+            ctx.fillRect(left, 0, right - left, height);
+        });
+    }
+
+    const input = canvas.parentElement.querySelector("input.scrub");
+    watchStudyTip(input, duration);
+}
+
+function probeAtStudy(duration, width, x) {
+    if (!duration) {
+        return null;
+    }
+
+    const seconds = (x / width) * duration;
+    for (let index = probes.length - 1; index >= 0; index--) {
+        const probe = probes[index];
+        if (seconds >= probe.start && seconds <= probe.start + probe.seconds) {
+            return probe;
+        }
+    }
+
+    return null;
+}
+
+function watchStudyTip(input, duration) {
+    if (!input) {
+        return;
+    }
+
+    input.dataset.studyDuration = String(duration);
+    if (input.dataset.studyTip) {
+        return;
+    }
+
+    input.dataset.studyTip = "1";
+    let downX = 0;
+    input.addEventListener("pointerdown", (event) => {
+        downX = event.offsetX;
+    });
+    input.addEventListener("pointerup", (event) => {
+        if (Math.abs(event.offsetX - downX) > 5) {
+            return;
+        }
+
+        const width = input.getBoundingClientRect().width || 1;
+        const probe = probeAtStudy(Number(input.dataset.studyDuration) || duration, width, event.offsetX);
+        if (!probe) {
+            return;
+        }
+
+        const max = Number(input.max);
+        const start = Math.max(0, Math.min(probe.start, Number.isFinite(max) ? max : probe.start));
+        input.value = String(start);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    input.addEventListener("mousemove", (event) => {
+        const width = input.getBoundingClientRect().width || 1;
+        const probe = probeAtStudy(Number(input.dataset.studyDuration) || 0, width, event.offsetX);
+        showProbeTip(probe ? probe.name : "", event.clientX, event.clientY);
+    });
+    input.addEventListener("mouseleave", () => showProbeTip("", 0, 0));
 }
 
 function formatTime(seconds) {

@@ -16,6 +16,9 @@ public enum StudyFault
     Price,
     Wait,
     Amount,
+    Sex,
+    Age,
+    Diagnosis,
 }
 
 public sealed record StudyCard(
@@ -34,7 +37,11 @@ public sealed record StudyCard(
     int? WaitMinutes = null,
     int? ChargedRubles = null,
     string? Reply = null,
-    string? Reading = null);
+    string? Reading = null,
+    string Sex = "",
+    int? AgeYears = null,
+    int? AgeMonths = null,
+    string Diagnosis = "");
 
 public sealed record StudyFacts(
     string Id,
@@ -84,12 +91,39 @@ public sealed class StudyStore
         return new StudyStore(directory, Load(index));
     }
 
-    public StudyResult Add(string clientLogin, string clientName, string fileName, Stream content, string note, DateTimeOffset now, string senderName = "")
+    public StudyResult Add(
+        string clientLogin,
+        string clientName,
+        string fileName,
+        Stream content,
+        string note,
+        DateTimeOffset now,
+        string senderName = "",
+        string sex = "",
+        int ageYears = -1,
+        int? ageMonths = null,
+        string diagnosis = "")
     {
         var cleanName = clientName.Trim();
         var cleanSender = senderName.Trim();
         if (!PracticeStore.NameOk(cleanName))
             return new StudyResult(StudyFault.Name, null);
+        var cleanSex = sex.Trim();
+        if (cleanSex is not "Мужской" and not "Женский")
+            return new StudyResult(StudyFault.Sex, null);
+        if (ageYears is < 0 or > 120)
+            return new StudyResult(StudyFault.Age, null);
+        int? cleanMonths = null;
+        if (ageYears < 2)
+        {
+            if (ageMonths is not int months || months is < 0 or > 11)
+                return new StudyResult(StudyFault.Age, null);
+            cleanMonths = months;
+        }
+
+        var cleanDiagnosis = diagnosis.Trim();
+        if (cleanDiagnosis.Length > 500)
+            return new StudyResult(StudyFault.Diagnosis, null);
         var cleanNote = note.Trim();
         if (cleanNote.Length > 500)
             return new StudyResult(StudyFault.Note, null);
@@ -135,6 +169,10 @@ public sealed class StudyStore
             Note = cleanNote,
             RequestedAt = now,
             SenderName = cleanSender,
+            Sex = cleanSex,
+            AgeYears = ageYears,
+            AgeMonths = cleanMonths,
+            Diagnosis = cleanDiagnosis,
         };
 
         lock (gate)
@@ -366,7 +404,11 @@ public sealed class StudyStore
             item.WaitMinutes,
             item.ChargedRubles,
             reply,
-            reading);
+            reading,
+            item.Sex,
+            item.AgeYears,
+            item.AgeMonths,
+            item.Diagnosis);
     }
 
     private static StudyFacts ToFacts(Item item) => new(
@@ -422,5 +464,9 @@ public sealed class StudyStore
         public int? WaitMinutes { get; set; }
         public DateTimeOffset? AcceptedAt { get; set; }
         public int? ChargedRubles { get; set; }
+        public string Sex { get; set; } = "";
+        public int? AgeYears { get; set; }
+        public int? AgeMonths { get; set; }
+        public string Diagnosis { get; set; } = "";
     }
 }

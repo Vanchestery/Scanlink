@@ -1,0 +1,54 @@
+<dl class="study-facts">
+    <div><dt>Пациент</dt><dd>@Item.ClientName</dd></div>
+    @if (PatientPassport.Line(Item.Sex, Item.AgeYears, Item.AgeMonths) is string passport && passport.Length > 0)
+    {
+        <div><dt>Пол и возраст</dt><dd>@passport</dd></div>
+    }
+    @if (Doctor)
+    {
+        <div><dt>Отправитель</dt><dd>@(string.IsNullOrEmpty(Item.SenderName) ? "частное лицо" : Item.SenderName)</dd></div>
+    }
+    <div><dt>Файл</dt><dd>@Item.FileName</dd></div>
+    <div><dt>Длительность</dt><dd>@(string.IsNullOrWhiteSpace(Item.Reading) ? "—" : Item.Reading)</dd></div>
+    <div><dt>Отправлено</dt><dd>@When(Item.RequestedAt)</dd></div>
+    <div><dt>Статус</dt><dd>@(Item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</dd></div>
+    @if (Doctor && Item.ListRubles is int listPrice && string.IsNullOrEmpty(Item.Reply))
+    {
+        <div><dt>Цена</dt><dd>@(string.IsNullOrEmpty(Item.SenderName) ? "По прайсу" : "По карточке") @listPrice ₽</dd></div>
+    }
+    else if (Doctor && Item.AgreedRubles is int hand && !string.IsNullOrEmpty(Item.SenderName) && Item.Conclusion is null)
+    {
+        <div><dt>Цена</dt><dd>@hand ₽</dd></div>
+    }
+    @if (Item.ChargedRubles is int charged)
+    {
+        <div><dt>В задолженность</dt><dd>@charged ₽</dd></div>
+    }
+    @if (!string.IsNullOrWhiteSpace(Item.Diagnosis))
+    {
+        <div><dt>Предварительный диагноз</dt><dd>@Item.Diagnosis</dd></div>
+    }
+    @if (!string.IsNullOrWhiteSpace(Item.Note))
+    {
+        <div><dt>Комментарий</dt><dd>@Item.Note</dd></div>
+    }
+    @if (!string.IsNullOrWhiteSpace(Item.Reply))
+    {
+        <div><dt>Ответ</dt><dd>@Item.Reply</dd></div>
+    }
+    @if (Item.Conclusion is not null)
+    {
+        <div><dt>Заключение</dt><dd>@Item.Conclusion</dd></div>
+    }
+</dl>
+
+@code {
+    [Parameter]
+    public StudyCard Item { get; set; } = default!;
+
+    [Parameter]
+    public bool Doctor { get; set; }
+
+    private static string When(DateTimeOffset moment) =>
+        moment.ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+}

@@ -68,6 +68,8 @@ public class StudyStoreTests
         Assert.Equal("Клиника Сон", study.Card.SenderName);
         Assert.Equal("Клиника Сон", doctor[0].SenderName);
         Assert.Equal("Иванов Иван", own[0].ClientName);
+        Assert.Equal("Мужской", own[0].Sex);
+        Assert.Equal(30, own[0].AgeYears);
         Assert.Empty(client);
         Assert.Null(door.Read(study.Card.Id, "lena", DoorRole.Client));
         Assert.DoesNotContain("password-cabinet-9", File.ReadAllText(door.AccountsPath));
@@ -90,6 +92,42 @@ public class StudyStoreTests
         Assert.Equal(StudyFault.Closed, second);
         Assert.Equal("Альфа сохранена.", card.Conclusion);
         Assert.Null(door.Read(study.Card.Id, "ivan", DoorRole.Operator));
+    }
+
+    [Fact]
+    public void Sex_and_age_are_required_and_months_are_kept_only_under_two()
+    {
+        using var door = Open();
+        door.Register("Лена", "lena", "password-client-9");
+        using var missingSex = new MemoryStream("edf-bytes"u8.ToArray());
+        var noSex = door.Submit("lena", "Лена", "night.edf", missingSex, "", sex: "");
+        using var missingMonths = new MemoryStream("edf-bytes"u8.ToArray());
+        var noMonths = door.Submit("lena", "Лена", "night.edf", missingMonths, "", ageYears: 1);
+        using var badMonths = new MemoryStream("edf-bytes"u8.ToArray());
+        var months = door.Submit("lena", "Лена", "night.edf", badMonths, "", ageYears: 0, ageMonths: 14);
+        using var grown = new MemoryStream("edf-bytes"u8.ToArray());
+        var adult = door.Submit("lena", "Лена", "night.edf", grown, "", ageYears: 34, ageMonths: 5, diagnosis: "  проверка  ");
+        using var baby = new MemoryStream("edf-bytes"u8.ToArray());
+        var child = door.Submit("lena", "Лена", "night.edf", baby, "", sex: "Женский", ageYears: 1, ageMonths: 3);
+        var token = door.CreateSendingInvite(Now);
+        door.AcceptSending(token, "clinic", "password-cabinet-9", "Клиника Сон");
+        using var orgFile = new MemoryStream("edf-bytes"u8.ToArray());
+        var org = door.Submit("clinic", "Лена", "night.edf", orgFile, "", ageYears: 0, ageMonths: 8);
+
+        Assert.Equal(StudyFault.Sex, noSex.Fault);
+        Assert.Equal(StudyFault.Age, noMonths.Fault);
+        Assert.Equal(StudyFault.Age, months.Fault);
+        Assert.Equal("Мужской", adult.Card!.Sex);
+        Assert.Equal(34, adult.Card.AgeYears);
+        Assert.Null(adult.Card.AgeMonths);
+        Assert.Equal("проверка", adult.Card.Diagnosis);
+        Assert.Equal("Женский", child.Card!.Sex);
+        Assert.Equal(1, child.Card.AgeYears);
+        Assert.Equal(3, child.Card.AgeMonths);
+        Assert.Equal(0, org.Card!.AgeYears);
+        Assert.Equal(8, org.Card.AgeMonths);
+        Assert.Equal("", org.Card.Diagnosis);
+        Assert.Equal(8, door.List("clinic", DoorRole.Sender)[0].AgeMonths);
     }
 
     private static byte[] ReadAll(Stream stream)
@@ -125,8 +163,17 @@ public class StudyStoreTests
 
         public DoorAccount? Authenticate(string login, string password) => door.Authenticate(login, password);
 
-        public StudyResult Submit(string login, string name, string fileName, Stream content, string note) =>
-            door.SubmitStudy(login, name, fileName, content, note, Now);
+        public StudyResult Submit(
+            string login,
+            string name,
+            string fileName,
+            Stream content,
+            string note,
+            string sex = "Мужской",
+            int ageYears = 30,
+            int? ageMonths = null,
+            string diagnosis = "") =>
+            door.SubmitStudy(login, name, fileName, content, note, Now, sex, ageYears, ageMonths, diagnosis);
 
         public string CreateSendingInvite(DateTimeOffset now) => door.CreateInvite(now, DoorRole.Sender);
 

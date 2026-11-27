@@ -11,10 +11,40 @@
         {
             <p>@file.Name</p>
         }
-        <p class="hint">ФИО нужны настоящие: врач поставит их в оформление результатов исследования. Если при регистрации было другое имя, исправьте его здесь.</p>
+        <p class="hint">Фамилия, имя, пол и возраст нужны настоящие: врач поставит их в оформление результатов. Отчество и предварительный диагноз можно не указывать.</p>
+        <div class="name-fields">
+            <label>
+                Фамилия
+                <input @bind="surname" maxlength="40" autocomplete="family-name" disabled="@busy" />
+            </label>
+            <label>
+                Имя
+                <input @bind="given" maxlength="40" autocomplete="given-name" disabled="@busy" />
+            </label>
+            <label>
+                Отчество
+                <input @bind="patronymic" maxlength="40" autocomplete="additional-name" disabled="@busy" />
+            </label>
+        </div>
+        <div class="report-sex">
+            <span>Пол</span>
+            <button type="button" class="@(sex == "Мужской" ? "on" : null)" @onclick='() => sex = "Мужской"' disabled="@busy">Мужской</button>
+            <button type="button" class="@(sex == "Женский" ? "on" : null)" @onclick='() => sex = "Женский"' disabled="@busy">Женский</button>
+        </div>
         <label>
-            ФИО
-            <input @bind="patientName" maxlength="80" autocomplete="name" disabled="@busy" />
+            Возраст, лет
+            <input @bind="ageYears" @bind:event="oninput" maxlength="3" inputmode="numeric" disabled="@busy" />
+        </label>
+        @if (AskMonths)
+        {
+            <label>
+                Месяцев
+                <input @bind="ageMonths" @bind:event="oninput" maxlength="2" inputmode="numeric" disabled="@busy" />
+            </label>
+        }
+        <label>
+            Предварительный диагноз
+            <textarea rows="2" @bind="diagnosis" maxlength="500" disabled="@busy"></textarea>
         </label>
         <label>
             Комментарий
@@ -36,22 +66,7 @@
             @foreach (var item in studies)
             {
                 <li>
-                    <strong>@item.FileName</strong>
-                    <span>@item.ClientName</span>
-                    <span>@When(item.RequestedAt)</span>
-                    <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
-                    @if (!string.IsNullOrWhiteSpace(item.Reply))
-                    {
-                        <p>@item.Reply</p>
-                    }
-                    @if (!string.IsNullOrWhiteSpace(item.Note))
-                    {
-                        <p>@item.Note</p>
-                    }
-                    @if (item.Conclusion is not null)
-                    {
-                        <p>@item.Conclusion</p>
-                    }
+                    <StudyFacts Item="item" />
                 </li>
             }
         </ul>
@@ -65,14 +80,19 @@
     private readonly List<StudyCard> studies = [];
     private IBrowserFile? file;
     private string note = "";
-    private string patientName = "";
+    private string surname = "";
+    private string given = "";
+    private string patronymic = "";
+    private string sex = "";
+    private string ageYears = "";
+    private string ageMonths = "";
+    private string diagnosis = "";
     private string heading = "";
     private string? message;
     private bool busy;
 
     protected override async Task OnInitializedAsync()
     {
-        patientName = Name;
         heading = Name;
         await Reload();
     }
@@ -93,17 +113,23 @@
             return;
         }
 
-        var cleanName = patientName.Trim();
-        if (!PersonName(cleanName))
+        if (!PatientPassport.TryName(surname, given, patronymic, out var cleanName, out var nameError))
         {
-            message = "Напишите настоящее ФИО: буквами, до 80 знаков.";
+            message = nameError;
+            return;
+        }
+
+        var passport = PatientPassport.Check(sex, ageYears, ageMonths, diagnosis, out var years, out var months);
+        if (passport is not null)
+        {
+            message = passport;
             return;
         }
 
         busy = true;
         message = null;
         await using var stream = file.OpenReadStream(256L * 1024 * 1024);
-        var sent = await Door.Upload(stream, file.Name, note, cleanName);
+        var sent = await Door.Upload(stream, file.Name, note, cleanName, sex, years, months, diagnosis);
         busy = false;
         if (sent.Card is null)
         {
@@ -113,7 +139,8 @@
                 "size" => "Файл больше 256 МБ.",
                 "empty" => "Файл пустой.",
                 "note" => "Комментарий длиннее 500 знаков.",
-                "name" => "Напишите настоящее ФИО: буквами, до 80 знаков.",
+                "name" => "Напишите фамилию и имя: буквами, до 40 знаков.",
+                "sex" or "age" or "diagnosis" => PatientPassport.Fault(sent.Error),
                 "offline" => "Нет связи с дверью.",
                 _ => "Запрос не отправился.",
             };
@@ -122,23 +149,12 @@
 
         file = null;
         note = "";
+        diagnosis = "";
         heading = cleanName;
         await Reload();
     }
 
-    private static bool PersonName(string name)
-    {
-        if (name.Length is < 1 or > 80)
-            return false;
-        foreach (var letter in name)
-        {
-            if (char.IsLetterOrDigit(letter) || letter is ' ' or '-' or '.')
-                continue;
-            return false;
-        }
-
-        return true;
-    }
+    private bool AskMonths => int.TryParse(ageYears.Trim(), out var years) && years is >= 0 and < 2;
 
     private async Task Reload()
     {

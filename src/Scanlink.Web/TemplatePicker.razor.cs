@@ -29,7 +29,7 @@ public partial class TemplatePicker
         if (!firstRender)
             return;
 
-        module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js");
+        module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=10");
         var json = await module.InvokeAsync<string>("loadProtocolTemplates");
         templates.Clear();
         templates.AddRange(ProtocolTemplates.Read(json));

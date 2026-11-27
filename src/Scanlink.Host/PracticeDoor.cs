@@ -46,11 +46,21 @@ public sealed class PracticeDoor
         return store.RegisterClient(name, login, password, now, seeds.HasLogin(login.Trim()));
     }
 
-    public StudyResult SubmitStudy(string clientLogin, string clientName, string fileName, Stream content, string note, DateTimeOffset now)
+    public StudyResult SubmitStudy(
+        string clientLogin,
+        string clientName,
+        string fileName,
+        Stream content,
+        string note,
+        DateTimeOffset now,
+        string sex,
+        int ageYears,
+        int? ageMonths,
+        string diagnosis)
     {
         var account = store.Named(clientLogin);
         var senderName = account?.Role == DoorRole.Sender ? account.Name : "";
-        var result = studies.Add(clientLogin, clientName, fileName, content, note, now, senderName);
+        var result = studies.Add(clientLogin, clientName, fileName, content, note, now, senderName, sex, ageYears, ageMonths, diagnosis);
         if (result.Fault == StudyFault.None && result.Card is not null)
             Measure(result.Card.Id);
         if (result.Fault == StudyFault.None && account?.Role == DoorRole.Client)

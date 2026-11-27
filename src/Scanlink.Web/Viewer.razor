@@ -19,13 +19,17 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v8H4z" /><path d="M8 8v3M12 8v4M16 8v3" /></svg>
                     Линейка
                 </button>
+                <button type="button" class="button ghost tool @(labelOn ? "on" : null)" @onclick="ToggleLabel" disabled="@NoWaves">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.5h8.5L18 9v9.5H6z" /><path d="M8.5 12h5M8.5 15h3.5" /></svg>
+                    Подпись
+                </button>
                 <button type="button" class="button ghost tool" @onclick="ShowVideo" disabled="@NoWaves">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5h16v9H4z" /><path d="M10 10v4.5l4-2.25z" /></svg>
                     Добавить видео
                 </button>
             </div>
             <div class="tool-group">
-                <button type="button" class="button ghost tool" @onclick="Print" disabled="@NoWaves">
+                <button type="button" class="button ghost tool" @onclick="OpenPrint" disabled="@NoWaves">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V4.5h10V8" /><path d="M6 16.5H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-1" /><path d="M7 13.5h10V20H7z" /></svg>
                     Печать
                 </button>
@@ -39,6 +43,10 @@
                 @if (!string.IsNullOrWhiteSpace(studyClientName))
                 {
                     <span>@studyClientName</span>
+                }
+                @if (PatientPassport.Line(studySex, studyAgeYears, studyAgeMonths) is string passport && passport.Length > 0)
+                {
+                    <span>@passport</span>
                 }
                 @if (!string.IsNullOrWhiteSpace(studySenderName))
                 {
@@ -56,11 +64,11 @@
                 </label>
                 @if (conclusionSent)
                 {
-                    <p>Заключение отправлено клиенту.</p>
+                    <p>Заключение прикреплено к отчету.</p>
                 }
                 else
                 {
-                    <button class="button" type="button" @onclick="SendConclusion" disabled="@loading">Отправить клиенту</button>
+                    <button class="button" type="button" @onclick="SendConclusion" disabled="@loading">Прикрепить к отчету</button>
                 }
                 @if (conclusionMessage is not null)
                 {
@@ -156,7 +164,7 @@
         {
             <p class="error">@error</p>
         }
-        <p class="hint no-print">@(StudyId is null ? "Файл остаётся в браузере и никуда не отправляется. Тяните ленту мышью. Линейкой обведите комплекс." : "Это файл из запроса. Заключение уйдёт клиенту, протокол с кнопки «Отчет» останется на этом экране.")</p>
+        <p class="hint no-print">@(StudyId is null ? "Файл остаётся в браузере и никуда не отправляется. Ленту двигают мышью и колесом. На волне видна зелёная черта по оси и подпись частоты с амплитудой. Линейкой измеряют отрезок, подписью обводят зону." : "Это файл из запроса. Заключение уйдёт клиенту, протокол с кнопки «Отчет» останется на этом экране. На волне видна зелёная черта по оси и подпись частоты с амплитудой.")</p>
     </header>
 
     <div class="workspace">
@@ -189,17 +197,30 @@
             {
                 <div class="sheet">
                     <div class="labels">
+                        @if (HasProbes)
+                        {
+                            <div class="probe-gap" style="@ProbeGapStyle"></div>
+                        }
                         @foreach (var lead in Shown)
                         {
                             <div class="label" style="@LabelStyle" title="@lead.Label">@lead.Label</div>
                         }
                     </div>
                     <div class="paper" @ref="paper">
-                        <canvas class="@(rulerOn ? "ruler" : null)" @ref="canvas"
+                        @if (HasProbes)
+                        {
+                            <canvas class="probe-lane" style="@ProbeLaneStyle" @ref="probeLane"></canvas>
+                        }
+                        <canvas class="@((rulerOn || labelOn) ? "ruler" : null)" @ref="canvas"
                                 @onpointerdown="PointerDown"
                                 @onpointermove="PointerMove"
                                 @onpointerup="PointerUp"
-                                @onpointercancel="PointerUp"></canvas>
+                                @onpointercancel="PointerUp"
+                                @onpointerleave="PointerLeave"
+                                @onwheel="OnWheel"
+                                @onwheel:preventDefault="true"
+                                @oncontextmenu="OpenLabelMenu"
+                                @oncontextmenu:preventDefault="true"></canvas>
                     </div>
                 </div>
             }
@@ -207,10 +228,10 @@
         <div class="busy" aria-hidden="true"><div class="chip"><i></i><span>Считаю ленту</span></div></div>
         @if (ShowPaper)
         {
-            <div class="caliper" style="@CaliperStyle">
-                <span>@CaliperText</span>
-                <i></i>
-            </div>
+            @if (waveTip is not null)
+            {
+                <div class="wave-tip no-print" style="@($"left:{waveTipX.ToString("0", System.Globalization.CultureInfo.InvariantCulture)}px;top:{waveTipY.ToString("0", System.Globalization.CultureInfo.InvariantCulture)}px")">@waveTip</div>
+            }
             <footer class="timebar" @ref="timebar">
                 <div class="time-gap">
                     <button type="button" class="tape-play no-print @(playing ? "is-playing" : null)" @onclick="TogglePlayback" disabled="@NoWaves" aria-label="@(playing ? "Пауза" : "Воспроизвести")">
@@ -220,14 +241,95 @@
                 </div>
                 <div class="time-paper">
                     <canvas @ref="rulerCanvas"></canvas>
-                    <input class="scrub no-print" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
-                           value="@viewStart.ToString(System.Globalization.CultureInfo.InvariantCulture)"
-                           @oninput="Slide" />
+                    @if (HasProbes)
+                    {
+                        <div class="study-scale">
+                            <canvas @ref="studyScale"></canvas>
+                            <input class="scrub no-print" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
+                                   value="@viewStart.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                                   @oninput="Slide" />
+                        </div>
+                    }
+                    else
+                    {
+                        <input class="scrub no-print" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
+                               value="@viewStart.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                               @oninput="Slide" />
+                    }
                 </div>
             </footer>
         }
     </div>
-    <ReportDialog Open="reportOpen" Draft="reportDraft" ExamStart="@(recording?.Start ?? default)" DurationSeconds="@(recording?.RecordedSpanSeconds ?? 0)" OnClose="CloseReport" />
+    @if (labelMenu)
+    {
+        <div class="label-backdrop no-print" @onclick="CloseLabelMenu"></div>
+        <div class="label-menu no-print" style="@LabelMenuStyle">
+            @foreach (var group in LabelGroups)
+            {
+                @if (group.Title.Length > 0)
+                {
+                    <div class="label-group">@group.Title</div>
+                }
+                @foreach (var item in group.Items)
+                {
+                    <button type="button" @onclick="() => ChooseLabel(item)">@item</button>
+                }
+            }
+            @if (pendingNote >= 0)
+            {
+                <button type="button" class="remove" @onclick="RemoveNote">Убрать</button>
+            }
+        </div>
+    }
+    @if (printOpen)
+    {
+        <div class="report-layer">
+            <section class="report-card print-pick" role="dialog" aria-modal="true" aria-labelledby="print-title">
+                <header class="report-head">
+                    <h2 id="print-title">Печать сигнала</h2>
+                    <button type="button" class="report-x" @onclick="() => printOpen = false">×</button>
+                </header>
+                <div class="report-block">
+                    <h3>Область</h3>
+                    <label class="report-check"><input type="radio" name="print-scope" checked="@(printScope == "screen")" @onchange='() => printScope = "screen"' /> Экран</label>
+                    @if (probeMarks.Length > 0)
+                    {
+                        <label class="report-check"><input type="radio" name="print-scope" checked="@(printScope == "probe")" @onchange='() => printScope = "probe"' /> Проба</label>
+                        @if (printScope == "probe")
+                        {
+                            <select @bind="printProbe">
+                                @for (var i = 0; i < probeMarks.Length; i++)
+                                {
+                                    <option value="@i">@probeMarks[i].Name</option>
+                                }
+                            </select>
+                        }
+                    }
+                    <label class="report-check"><input type="radio" name="print-scope" checked="@(printScope == "span")" @onchange='() => printScope = "span"' /> Промежуток</label>
+                    @if (printScope == "span")
+                    {
+                        <label>С<input @bind="printFromText" /></label>
+                        <label>По<input @bind="printToText" /></label>
+                    }
+                    <label class="report-check"><input type="radio" name="print-scope" checked="@(printScope == "all")" @onchange='() => printScope = "all"' /> Вся запись</label>
+                    <h3>Лист</h3>
+                    <label class="report-check"><input type="radio" name="print-side" checked="@printLandscape" @onchange="() => printLandscape = true" /> Альбомная</label>
+                    <label class="report-check"><input type="radio" name="print-side" checked="@(!printLandscape)" @onchange="() => printLandscape = false" /> Книжная</label>
+                    <p class="hint">@PrintNote</p>
+                    <p class="hint">PDF скачивается на этот компьютер и на сервер не уходит.</p>
+                    @if (printError is not null)
+                    {
+                        <p class="error">@printError</p>
+                    }
+                </div>
+                <footer class="report-actions">
+                    <button type="button" class="button" @onclick="DownloadTrace" disabled="@(!PrintFits)">Скачать PDF</button>
+                    <button type="button" class="button ghost" @onclick="() => printOpen = false">Закрыть</button>
+                </footer>
+            </section>
+        </div>
+    }
+    <ReportDialog Open="reportOpen" Draft="reportDraft" ExamStart="@(recording?.Start ?? default)" DurationSeconds="@(recording?.RecordedSpanSeconds ?? 0)" Probes="protocolProbes" OnClose="CloseReport" />
     <div @ref="videoPanel" class="video-float no-print @(videoOpen ? null : "off")">
         <div class="video-float-bar" data-drag>
             <button type="button" class="video-float-note @(string.IsNullOrEmpty(videoNote) ? "off" : null)" data-note title="@(videoCanAsk ? "Изменить стыковку" : null)" disabled="@(!videoCanAsk)" @onclick="ReopenVideoAsk">@videoNote</button>

@@ -134,46 +134,10 @@
                     var price = PriceOf(item.Id);
                     var needsPrice = item.ListRubles is null && item.AgreedRubles is null && string.IsNullOrEmpty(item.Reply) && item.Conclusion is null;
                     <li>
-                        <div class="request-head">
-                            <div class="request-text">
-                                <strong>@item.ClientName</strong>
-                                <span>@(person ? "частное лицо" : "от " + item.SenderName)</span>
-                                <span>@item.FileName</span>
-                                <span>@When(item.RequestedAt)</span>
-                                @if (!string.IsNullOrWhiteSpace(item.Reading))
-                                {
-                                    <span>@item.Reading</span>
-                                }
-                                <span>@(item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</span>
-                                @if (item.ListRubles is int listPrice && string.IsNullOrEmpty(item.Reply))
-                                {
-                                    <span>@(person ? "По прайсу" : "По карточке") @listPrice ₽</span>
-                                }
-                                else if (item.AgreedRubles is int hand && !person && item.Conclusion is null)
-                                {
-                                    <span>Цена @hand ₽</span>
-                                }
-                                @if (item.ChargedRubles is int charged)
-                                {
-                                    <span>В задолженность @charged ₽</span>
-                                }
-                            </div>
-                        </div>
+                        <StudyFacts Item="item" Doctor="true" />
                         @if (needsPrice)
                         {
                             <p class="error">Сумму нужно назначить вручную.</p>
-                        }
-                        @if (!string.IsNullOrWhiteSpace(item.Note))
-                        {
-                            <p>@item.Note</p>
-                        }
-                        @if (!string.IsNullOrWhiteSpace(item.Reply))
-                        {
-                            <p>@item.Reply</p>
-                        }
-                        @if (item.Conclusion is not null)
-                        {
-                            <p>@item.Conclusion</p>
                         }
                         <div class="request-actions">
                             @if (person && string.IsNullOrEmpty(item.Reply))
@@ -508,9 +472,6 @@
     }
 
     private bool Shown(StudyCard item) => Shown(item, requestFilter);
-
-    private static string When(DateTimeOffset moment) =>
-        moment.ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
 
     private sealed class Draft
     {

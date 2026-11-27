@@ -19,6 +19,7 @@ public partial class ReportDialog : ComponentBase
 
     private ReportStep step = ReportStep.Setup;
     private string? logoError;
+    private string? pdfError;
     private IJSObjectReference? module;
     private ReportDraft? seenDraft;
 
@@ -36,6 +37,9 @@ public partial class ReportDialog : ComponentBase
 
     [Parameter]
     public double DurationSeconds { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<ProtocolProbe> Probes { get; set; } = [];
 
     [Parameter]
     public EventCallback OnClose { get; set; }
@@ -95,7 +99,7 @@ public partial class ReportDialog : ComponentBase
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=10");
     }
 
     private void Start() => step = Path.First();
@@ -128,11 +132,35 @@ public partial class ReportDialog : ComponentBase
             await module.InvokeVoidAsync("printProtocol");
     }
 
+    private async Task DownloadPdf()
+    {
+        pdfError = null;
+        try
+        {
+            var bytes = ProtocolPdf.Create(Draft, ExamLine, Probes);
+            if (module is null)
+            {
+                pdfError = "PDF не собрался.";
+                return;
+            }
+
+            await module.InvokeVoidAsync("downloadFile", "Протокол ЭЭГ.pdf", bytes);
+        }
+        catch (Exception)
+        {
+            pdfError = "PDF не собрался.";
+        }
+    }
+
     private async Task Close() => await OnClose.InvokeAsync();
 
     private void DecreaseAge() => Draft.Age = Math.Max(0, Draft.Age - 1);
 
     private void IncreaseAge() => Draft.Age = Math.Min(120, Draft.Age + 1);
+
+    private void DecreaseMonths() => Draft.AgeMonths = Math.Max(0, Draft.AgeMonths - 1);
+
+    private void IncreaseMonths() => Draft.AgeMonths = Math.Min(11, Draft.AgeMonths + 1);
 
     private void Refresh()
     {
