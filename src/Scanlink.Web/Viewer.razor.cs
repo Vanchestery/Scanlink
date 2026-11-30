@@ -41,14 +41,24 @@ public partial class Viewer : ComponentBase
     private int seenStudyToken = -1;
     private int loadGeneration;
     private string conclusion = "";
+    private string conclusionDraft = "";
     private string? conclusionMessage;
     private bool conclusionSent;
+    private bool conclusionOpen;
+    private bool conclusionBusy;
     private string studyClientName = "";
     private string studySenderName = "";
     private string studySex = "";
     private int? studyAgeYears;
     private int? studyAgeMonths;
     private string studyDiagnosis = "";
+    private string studyNote = "";
+    private DateTimeOffset? studyRequestedAt;
+    private int? studyMinutes;
+    private int? studyListRubles;
+    private int? studyAgreedRubles;
+    private int? studyWaitMinutes;
+    private bool infoOpen;
 
     private IJSObjectReference? module;
     private DotNetObjectReference<Viewer>? resizeRef;
@@ -87,6 +97,7 @@ public partial class Viewer : ComponentBase
     private bool stripLock;
     private int stripTicket;
     private bool rulerOn;
+    private bool amplitudeOn = true;
     private bool rulerDrag;
     private bool labelOn;
     private bool labelDrag;
@@ -213,19 +224,27 @@ public partial class Viewer : ComponentBase
     private string LabelStyle =>
         $"height:{pitchPx.ToString("0", invariant)}px;font-size:{(pitchPx >= 20 ? 13 : pitchPx >= 14 ? 11 : 9).ToString(invariant)}px";
 
-    private string Summary
+    private double SheetSeconds => TracePdf.PageSeconds(printLandscape, mmPerSec) * 0.998;
+
+    private string TapeFacts
     {
         get
         {
             if (recording is null)
-                return "файл никуда не уходит";
-            var rate = Waves.Select(signal => signal.SampleRateHz).FirstOrDefault();
-            var rateText = rate is null ? "" : $" · {rate:0} Гц";
-            var total = Leads.Count;
-            var visible = Shown.Count();
-            var unit = montage == Montage.Monopolar ? "кан." : "пар";
-            var countText = visible == total ? $"{total} {unit}" : $"{visible} из {total} {unit}";
-            return $"{recording.Kind} · {FormatClock(recording.RecordedSpanSeconds)} · {countText}{rateText}";
+                return "";
+            var channels = recording.Signals.Count(signal => !signal.IsAnnotation);
+            var rates = recording.Signals
+                .Where(signal => !signal.IsAnnotation && signal.SampleRateHz is > 0)
+                .Select(signal => signal.SampleRateHz!.Value)
+                .Distinct()
+                .ToArray();
+            var rate = rates.Length switch
+            {
+                0 => "",
+                1 => " · " + rates[0].ToString("0.##", russian) + " Гц",
+                _ => " · разные Гц",
+            };
+            return FormatClock(recording.RecordedSpanSeconds) + " · " + channels + " кан." + rate;
         }
     }
 
@@ -255,7 +274,7 @@ public partial class Viewer : ComponentBase
     {
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=10");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=15");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
         }
@@ -288,7 +307,9 @@ public partial class Viewer : ComponentBase
         var generation = ++loadGeneration;
         loading = true;
         error = null;
+        conclusionOpen = false;
         conclusionMessage = null;
+        infoOpen = false;
         await InvokeAsync(StateHasChanged);
         try
         {
@@ -313,6 +334,12 @@ public partial class Viewer : ComponentBase
             studyAgeYears = card?.AgeYears;
             studyAgeMonths = card?.AgeMonths;
             studyDiagnosis = card?.Diagnosis ?? "";
+            studyNote = card?.Note ?? "";
+            studyRequestedAt = card is null ? null : card.RequestedAt;
+            studyMinutes = card?.Minutes;
+            studyListRubles = card?.ListRubles;
+            studyAgreedRubles = card?.AgreedRubles;
+            studyWaitMinutes = card?.WaitMinutes;
             var buffer = new MemoryStream(bytes);
             try
             {
@@ -336,29 +363,136 @@ public partial class Viewer : ComponentBase
         }
     }
 
-    private async Task SendConclusion()
+    private async Task OpenInfo()
     {
-        if (string.IsNullOrEmpty(StudyId))
-            return;
+        await StopPlayback();
+        infoOpen = true;
+    }
+
+    private void CloseInfo() => infoOpen = false;
+
+    private List<(string Label, string Value)> PatientRows()
+    {
+        var rows = new List<(string Label, string Value)>();
+        void Add(string label, string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                rows.Add((label, value.Trim()));
+        }
+
+        Add("ФИО", studyClientName);
+        Add("Пол", studySex);
+        if (studyAgeYears is int years)
+            Add("Возраст", PatientPassport.Phrase(years, years < 2 ? studyAgeMonths ?? 0 : 0));
+        Add("Предварительный диагноз", studyDiagnosis);
+        Add("Отправитель", studySenderName);
+        if (studyRequestedAt is DateTimeOffset sent)
+            Add("Прислано", sent.LocalDateTime.ToString("dd.MM.yyyy HH:mm"));
+        Add("Примечание", studyNote);
+        if (studyMinutes is int minutes)
+            Add("Длительность в заявке", minutes + " мин");
+        if (studyListRubles is int list)
+            Add("Цена по прайсу", list + " ₽");
+        if (studyAgreedRubles is int agreed)
+            Add("Согласованная цена", agreed + " ₽");
+        if (studyWaitMinutes is int wait)
+            Add("Ожидание", wait % 60 == 0 ? wait / 60 + " ч" : wait + " мин");
+        if (!string.IsNullOrEmpty(StudyId))
+            Add("Заключение", string.IsNullOrWhiteSpace(conclusion) ? "ещё нет" : "записано");
+        return rows;
+    }
+
+    private List<(string Label, string Value)> FileRows()
+    {
+        var rows = new List<(string Label, string Value)>();
+        if (recording is null)
+            return rows;
+        rows.Add(("Файл", string.IsNullOrWhiteSpace(fileName) ? "—" : fileName));
+        rows.Add(("Формат", KindName(recording.Kind)));
+        rows.Add(("Начало", recording.Start.ToString("dd.MM.yyyy HH:mm:ss")));
+        rows.Add(("Длительность", FormatFullClock(recording.RecordedSpanSeconds)));
+        rows.Add(("Блоков", recording.DataRecordCount.ToString(russian)));
+        rows.Add(("Длина блока", recording.RecordDurationSeconds.ToString("0.###", russian) + " с"));
+        rows.Add(("Байт на отсчёт", recording.BytesPerSample.ToString(russian)));
+        rows.Add(("Каналов с кривой", recording.Signals.Count(signal => !signal.IsAnnotation).ToString(russian)));
+        var marks = recording.Signals.Count(signal => signal.IsAnnotation);
+        if (marks > 0)
+            rows.Add(("Каналов с отметками", marks.ToString(russian)));
+        if (!string.IsNullOrWhiteSpace(recording.RecordingId))
+            rows.Add(("Идентификатор записи", recording.RecordingId.Trim()));
+        if (!string.IsNullOrWhiteSpace(recording.Patient))
+            rows.Add(("Пациент в заголовке файла", recording.Patient.Trim()));
+        if (recording.Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD)
+            rows.Add(("Ход записи", "между блоками бывают разрывы"));
+        return rows;
+    }
+
+    private static string KindName(EdfFileKind kind) => kind switch
+    {
+        EdfFileKind.ClassicEdf => "EDF",
+        EdfFileKind.EdfPlusC => "EDF+C",
+        EdfFileKind.EdfPlusD => "EDF+D",
+        EdfFileKind.Bdf => "BDF",
+        EdfFileKind.BdfPlusC => "BDF+C",
+        EdfFileKind.BdfPlusD => "BDF+D",
+        _ => kind.ToString(),
+    };
+
+    private static string ShowCell(string value) => string.IsNullOrWhiteSpace(value) ? "—" : value.Trim();
+
+    private string SignalRange(EdfSignal signal) =>
+        signal.PhysicalMin.ToString("0.##", russian) + "… " + signal.PhysicalMax.ToString("0.##", russian);
+
+    private async Task OpenConclusion()
+    {
+        await StopPlayback();
+        conclusionDraft = conclusion;
         conclusionMessage = null;
-        var fault = await Door.SendConclusion(StudyId, conclusion);
-        if (fault is null)
+        conclusionOpen = true;
+    }
+
+    private void CloseConclusion()
+    {
+        conclusionOpen = false;
+        conclusionMessage = null;
+    }
+
+    private async Task WriteConclusion()
+    {
+        var text = conclusionDraft.Trim();
+        if (text.Length > 4000)
+        {
+            conclusionMessage = "Заключение длиннее 4000 знаков.";
+            return;
+        }
+
+        conclusion = text;
+        reportDraft.Conclusion = text;
+        if (string.IsNullOrEmpty(StudyId) || conclusionSent || text.Length == 0)
+        {
+            conclusionOpen = false;
+            conclusionMessage = null;
+            return;
+        }
+
+        conclusionBusy = true;
+        conclusionMessage = null;
+        var fault = await Door.SendConclusion(StudyId, text);
+        conclusionBusy = false;
+        if (fault is null || fault == "closed")
         {
             conclusionSent = true;
-            reportDraft.Conclusion = conclusion.Trim();
+            conclusionOpen = false;
             return;
         }
 
         conclusionMessage = fault switch
         {
             "text" => "Напишите заключение.",
-            "closed" => "Заключение уже прикреплено к отчету.",
             "price" => "Сначала запишите цену в запросах: длина вне прайса.",
             "offline" => "Нет связи с дверью.",
             _ => "Заключение не отправилось.",
         };
-        if (fault == "closed")
-            conclusionSent = true;
     }
 
     private async Task ShowVideo()
@@ -516,8 +650,17 @@ public partial class Viewer : ComponentBase
         studyAgeYears = null;
         studyAgeMonths = null;
         studyDiagnosis = "";
+        studyNote = "";
+        studyRequestedAt = null;
+        studyMinutes = null;
+        studyListRubles = null;
+        studyAgreedRubles = null;
+        studyWaitMinutes = null;
+        infoOpen = false;
         conclusion = "";
+        conclusionDraft = "";
         conclusionSent = false;
+        conclusionOpen = false;
         conclusionMessage = null;
         if (StudyId is not null)
             await OnLeaveStudy.InvokeAsync();
@@ -560,8 +703,17 @@ public partial class Viewer : ComponentBase
         studyAgeYears = null;
         studyAgeMonths = null;
         studyDiagnosis = "";
+        studyNote = "";
+        studyRequestedAt = null;
+        studyMinutes = null;
+        studyListRubles = null;
+        studyAgreedRubles = null;
+        studyWaitMinutes = null;
+        infoOpen = false;
         conclusion = "";
+        conclusionDraft = "";
         conclusionSent = false;
+        conclusionOpen = false;
         conclusionMessage = null;
         if (StudyId is not null)
             await OnLeaveStudy.InvokeAsync();
@@ -619,6 +771,9 @@ public partial class Viewer : ComponentBase
     {
         if (!double.TryParse(args.Value?.ToString(), NumberStyles.Float, invariant, out var value))
             return;
+        // Playback rewrites the range every frame. That echo is the playhead itself.
+        if (playing && Math.Abs(value - viewStart) < 0.5)
+            return;
         await StopPlayback();
         viewStart = Clamp(value);
         await FollowView();
@@ -648,23 +803,70 @@ public partial class Viewer : ComponentBase
 
     private async Task RunPlayback(int generation)
     {
-        if (module is not null)
-            await module.InvokeVoidAsync("playVideo");
-        while (playing && generation == playGeneration && recording is not null)
+        try
         {
-            var elapsed = (Environment.TickCount64 - playOriginMs) / 1000d;
-            var next = playOriginEeg + elapsed;
-            if (next >= MaxStart)
+            if (module is not null)
+                await module.InvokeVoidAsync("playVideo");
+            long lastSeek = 0;
+            while (playing && generation == playGeneration && recording is not null)
             {
-                viewStart = MaxStart;
-                await FollowView();
-                await StopPlayback();
-                return;
-            }
+                var elapsed = (Environment.TickCount64 - playOriginMs) / 1000d;
+                var next = playOriginEeg + elapsed;
+                if (next >= MaxStart - 0.001)
+                {
+                    viewStart = MaxStart;
+                    await RevealPlayhead();
+                    await StopPlayback();
+                    return;
+                }
 
-            viewStart = Clamp(next);
-            await FollowView();
-            await InvokeAsync(StateHasChanged);
+                viewStart = Clamp(next);
+                var shown = await RevealPlayhead();
+                if (!shown)
+                {
+                    playOriginMs = Environment.TickCount64;
+                    playOriginEeg = viewStart;
+                    if (!stripLock)
+                        _ = EnsureStrip(quiet: true);
+                }
+                else if (StripNearEdge() && !stripLock)
+                {
+                    _ = EnsureStrip(quiet: true);
+                }
+
+                var now = Environment.TickCount64;
+                if (module is not null && now - lastSeek >= 200)
+                {
+                    lastSeek = now;
+                    _ = module.InvokeVoidAsync("seekVideo", viewStart);
+                }
+
+                await InvokeAsync(StateHasChanged);
+                if (module is not null)
+                    await module.InvokeVoidAsync("breathe");
+                else
+                    await Task.Delay(16);
+            }
+        }
+        catch (Exception)
+        {
+            if (generation == playGeneration && playing)
+                await StopPlayback();
+        }
+    }
+
+    private async Task<bool> RevealPlayhead()
+    {
+        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id))
+            return false;
+        try
+        {
+            await module.InvokeVoidAsync("notePlayhead", viewStart);
+            return await module.InvokeAsync<bool>("reveal", viewStart);
+        }
+        catch (JSException)
+        {
+            return false;
         }
     }
 
@@ -673,8 +875,20 @@ public partial class Viewer : ComponentBase
         var was = playing;
         playing = false;
         playGeneration++;
-        if (was && module is not null)
-            await module.InvokeVoidAsync("pauseVideo");
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("clearPlayhead");
+            }
+            catch (JSException)
+            {
+            }
+
+            if (was)
+                await module.InvokeVoidAsync("pauseVideo");
+        }
+
         if (was)
             await InvokeAsync(StateHasChanged);
     }
@@ -715,6 +929,15 @@ public partial class Viewer : ComponentBase
             return;
         ClearMark();
         await DrawCore();
+    }
+
+    private async Task ToggleAmplitude()
+    {
+        amplitudeOn = !amplitudeOn;
+        waveTip = null;
+        hoverX = -1;
+        if (!amplitudeOn)
+            await ClearCross();
     }
 
     private async Task ToggleLabel()
@@ -802,6 +1025,17 @@ public partial class Viewer : ComponentBase
 
         if (panOriginX is null)
         {
+            if (!amplitudeOn)
+            {
+                if (waveTip is not null || crossShown)
+                {
+                    waveTip = null;
+                    await ClearCross();
+                }
+
+                return;
+            }
+
             if (ShowWave(args))
                 await ShowCross();
             return;
@@ -1220,7 +1454,7 @@ public partial class Viewer : ComponentBase
             return true;
 
         var visible = VisibleSeconds;
-        var margin = visible * 0.3;
+        var margin = visible * (playing ? 0.85 : 0.3);
         var before = viewStart - stripOrigin;
         var after = stripOrigin + stripSpan - (viewStart + visible);
         var canBack = stripOrigin > 0.05;
@@ -1249,6 +1483,12 @@ public partial class Viewer : ComponentBase
                 if (await module.InvokeAsync<bool>("reveal", Clamp(viewStart)))
                     return;
             }
+        }
+        catch (JSException)
+        {
+        }
+        catch (JSDisconnectedException)
+        {
         }
         finally
         {
@@ -1287,7 +1527,8 @@ public partial class Viewer : ComponentBase
         var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
         var visible = VisibleSeconds;
         var shown = Clamp(viewStart);
-        var origin = Math.Max(0, shown - visible);
+        var behind = playing ? visible * 0.25 : visible;
+        var origin = Math.Max(0, shown - behind);
         var span = Math.Min(recording.RecordedSpanSeconds - origin, visible * 3);
         if (span < 0.05)
             return;
@@ -1316,6 +1557,7 @@ public partial class Viewer : ComponentBase
             TotalSeconds = recording.RecordedSpanSeconds,
             CaliperUv = CaliperUv,
             MmPerSec = mmPerSec,
+            SheetSeconds = SheetSeconds,
             Notes = NotePayloads(waves),
         };
         await module.InvokeVoidAsync("beginDraft", canvas, frame);
@@ -1505,6 +1747,12 @@ public partial class Viewer : ComponentBase
         return $"{whole / 60}:{whole % 60:00}";
     }
 
+    private static string FormatFullClock(double seconds)
+    {
+        var whole = Math.Max(0, (int)Math.Round(seconds, MidpointRounding.AwayFromZero));
+        return $"{whole / 3600:00}:{whole / 60 % 60:00}:{whole % 60:00}";
+    }
+
     private static ChannelPayload Blank(int columns) => new()
     {
         Lower = new double?[columns],
@@ -1580,6 +1828,13 @@ public partial class Viewer : ComponentBase
         }
 
         return list.ToArray();
+    }
+
+    private async Task SetPrintSide(bool landscape)
+    {
+        printLandscape = landscape;
+        if (module is not null)
+            await module.InvokeVoidAsync("setSheet", SheetSeconds);
     }
 
     private void OpenPrint()
@@ -1793,6 +2048,7 @@ public partial class Viewer : ComponentBase
         public double TotalSeconds { get; set; }
         public double CaliperUv { get; set; }
         public double MmPerSec { get; set; }
+        public double SheetSeconds { get; set; }
         public NotePayload[] Notes { get; set; } = [];
     }
 

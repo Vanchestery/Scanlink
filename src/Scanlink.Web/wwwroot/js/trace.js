@@ -405,6 +405,16 @@ let cachedFrame = null;
 let strip = null;
 let rulerCanvas = null;
 let probeCanvas = null;
+let playheadSeconds = null;
+
+export function notePlayhead(seconds) {
+    const value = Number(seconds);
+    playheadSeconds = Number.isFinite(value) ? value : null;
+}
+
+export function clearPlayhead() {
+    playheadSeconds = null;
+}
 
 export function busy(on) {
     document.querySelector(".busy")?.classList.toggle("on", !!on);
@@ -575,11 +585,15 @@ export function beginDraft(canvas, frame) {
         pitchPx: frame.pitchPx,
         startSeconds: frame.startSeconds,
         visibleSeconds: frame.visibleSeconds,
+        viewSeconds: numberOf(frame, "viewSeconds", "ViewSeconds"),
+        shownSeconds: numberOf(frame, "shownSeconds", "ShownSeconds"),
         count: channelCount(frame),
         channels: [],
         mark: null,
         caliperUv: numberOf(frame, "caliperUv", "CaliperUv"),
         mmPerSec: numberOf(frame, "mmPerSec", "MmPerSec") || 30,
+        totalSeconds: numberOf(frame, "totalSeconds", "TotalSeconds"),
+        sheetSeconds: numberOf(frame, "sheetSeconds", "SheetSeconds"),
         notes: readNotes(frame),
     };
     drawPaper(ctx, size, draftFrame);
@@ -624,7 +638,13 @@ export function commitDraft(canvas, mark) {
         mark: frame.mark,
         cross: null,
     };
-    revealAt(canvas, shown);
+    const end = frame.startSeconds + frame.visibleSeconds;
+    const head = Number.isFinite(playheadSeconds)
+        && playheadSeconds >= frame.startSeconds - 0.03
+        && playheadSeconds + viewSeconds <= end + 0.08
+        ? playheadSeconds
+        : shown;
+    revealAt(canvas, head);
 }
 
 export function draw(canvas, frame) {
@@ -689,16 +709,37 @@ function revealAt(canvas, startSeconds) {
     ctx.fillStyle = "#f3edd6";
     ctx.fillRect(0, 0, viewWidth, size.height);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    const buffer = strip.buffer;
+    let sxPx = sx * size.dpr;
+    let swPx = Math.max(1, sourceWidth * size.dpr);
+    let shPx = size.height * size.dpr;
+    if (sxPx < 0) {
+        swPx += sxPx;
+        sxPx = 0;
+    }
+    if (sxPx >= buffer.width || shPx < 1 || buffer.height < 1) {
+        return false;
+    }
+    if (sxPx + swPx > buffer.width) {
+        swPx = buffer.width - sxPx;
+    }
+    if (shPx > buffer.height) {
+        shPx = buffer.height;
+    }
+    if (swPx < 1) {
+        return false;
+    }
     ctx.drawImage(
-        strip.buffer,
-        sx * size.dpr,
+        buffer,
+        sxPx,
         0,
-        Math.max(1, sourceWidth * size.dpr),
-        size.height * size.dpr,
+        swPx,
+        shPx,
         0,
         0,
         Math.max(1, destWidth * size.dpr),
-        size.height * size.dpr);
+        Math.max(1, size.height * size.dpr));
     const view = asView(frame, startSeconds);
     view.viewSeconds = 0;
     view.ViewSeconds = 0;
@@ -708,6 +749,7 @@ function revealAt(canvas, startSeconds) {
     drawCalipers(ctx, viewSize, view);
     drawMark(ctx, viewSize, view);
     drawCross(ctx, viewSize, view);
+    drawSheetCut(ctx, viewSize, view);
     strip.shown = startSeconds;
     if (rulerCanvas) {
         drawRuler(rulerCanvas, view);
@@ -789,24 +831,35 @@ function drawTrace(ctx, size, frame, channel, index) {
     ctx.beginPath();
     ctx.strokeStyle = "#1e3a8a";
     ctx.lineWidth = 1;
-    let drawing = false;
+    ctx.lineCap = "butt";
+    ctx.lineJoin = "bevel";
+    const hair = 1 / (size.dpr || 1);
+    let prevTop = null;
+    let prevBottom = null;
     for (let x = 0; x < lower.length; x++) {
         const lo = lower[x];
         const hi = upper[x];
         if (lo === null || hi === null || Number.isNaN(lo) || Number.isNaN(hi)) {
-            drawing = false;
+            prevTop = null;
+            prevBottom = null;
             continue;
         }
 
         const yTop = baseline - hi * pxPerUv;
         const yBottom = baseline - lo * pxPerUv;
+        const y0 = Math.min(yTop, yBottom);
+        const y1 = Math.max(y0 + hair, Math.max(yTop, yBottom));
         const pixel = x + 0.5;
-        if (!drawing) {
-            ctx.moveTo(pixel, yTop);
-            drawing = true;
+        ctx.moveTo(pixel, y0);
+        ctx.lineTo(pixel, y1);
+        if (prevTop !== null && (y0 > prevBottom || y1 < prevTop)) {
+            const from = y0 > prevBottom ? prevBottom : prevTop;
+            const to = y0 > prevBottom ? y0 : y1;
+            ctx.moveTo(pixel - 1, from);
+            ctx.lineTo(pixel, to);
         }
-        ctx.lineTo(pixel, yTop);
-        ctx.lineTo(pixel, yBottom);
+        prevTop = y0;
+        prevBottom = y1;
     }
     ctx.stroke();
 }
@@ -1068,6 +1121,9 @@ function drawProbes(ctx, size, frame) {
 
 export function drawProbeLane(canvas, frame) {
     probeCanvas = canvas;
+    if (!canvas || !canvas.parentElement || !frame) {
+        return;
+    }
     if (numberOf(frame, "viewSeconds", "ViewSeconds") > 0) {
         frame = asView(frame, numberOf(frame, "shownSeconds", "ShownSeconds"));
     }
@@ -1202,6 +1258,9 @@ function watchProbeTip(canvas) {
 
 export function drawRuler(canvas, frame) {
     rulerCanvas = canvas;
+    if (!canvas || !canvas.parentElement || !frame) {
+        return;
+    }
     if (numberOf(frame, "viewSeconds", "ViewSeconds") > 0) {
         frame = asView(frame, numberOf(frame, "shownSeconds", "ShownSeconds"));
     }
@@ -1244,6 +1303,93 @@ export function drawRuler(canvas, frame) {
         }
     }
     ctx.stroke();
+    drawSheetMark(ctx, width, height, frame);
+}
+
+function sheetCrop(frame) {
+    const page = numberOf(frame, "sheetSeconds", "SheetSeconds");
+    if (!(page > 0) || !(frame.visibleSeconds > 0)) {
+        return 0;
+    }
+
+    const total = numberOf(frame, "totalSeconds", "TotalSeconds");
+    const room = total > 0 ? Math.max(0, total - frame.startSeconds) : frame.visibleSeconds;
+    return Math.min(frame.visibleSeconds, page, room);
+}
+
+function drawSheetCut(ctx, size, frame) {
+    const crop = sheetCrop(frame);
+    if (!(crop > 0) || crop >= frame.visibleSeconds - 0.05) {
+        return;
+    }
+
+    const x = (crop / frame.visibleSeconds) * size.width;
+    if (x < 8 || x > size.width - 8) {
+        return;
+    }
+
+    ctx.save();
+    ctx.strokeStyle = "#1b6ec2";
+    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(Math.round(x) + 0.5, 0);
+    ctx.lineTo(Math.round(x) + 0.5, size.height);
+    ctx.stroke();
+    ctx.restore();
+}
+
+function drawSheetMark(ctx, width, height, frame) {
+    const crop = sheetCrop(frame);
+    if (!(crop > 0)) {
+        return;
+    }
+
+    const x = Math.max(12, Math.min(width - 12, (crop / frame.visibleSeconds) * width));
+    ctx.save();
+    ctx.fillStyle = "rgba(27, 110, 194, 0.22)";
+    ctx.fillRect(0, height - 3, x, 3);
+    ctx.strokeStyle = "#1b6ec2";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(x) + 0.5, 0);
+    ctx.lineTo(Math.round(x) + 0.5, height);
+    ctx.stroke();
+    drawCamera(ctx, x, height / 2);
+    ctx.restore();
+}
+
+function drawCamera(ctx, x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = "#f7f4ea";
+    ctx.fillRect(-8, -6, 16, 12);
+    ctx.strokeStyle = "#1b6ec2";
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(-6.5, -3.5, 13, 8);
+    ctx.beginPath();
+    ctx.arc(0, 0.6, 2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-2.5, -3.5);
+    ctx.lineTo(-1, -5.5);
+    ctx.lineTo(2.5, -5.5);
+    ctx.lineTo(3.5, -3.5);
+    ctx.stroke();
+    ctx.restore();
+}
+
+export function setSheet(seconds) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || !strip || !strip.frame) {
+        return;
+    }
+
+    strip.frame.sheetSeconds = value;
+    if (cachedCanvas) {
+        revealAt(cachedCanvas, strip.shown);
+    }
 }
 
 export function drawStudyScale(canvas, frame) {
@@ -1308,26 +1454,6 @@ function watchStudyTip(input, duration) {
     }
 
     input.dataset.studyTip = "1";
-    let downX = 0;
-    input.addEventListener("pointerdown", (event) => {
-        downX = event.offsetX;
-    });
-    input.addEventListener("pointerup", (event) => {
-        if (Math.abs(event.offsetX - downX) > 5) {
-            return;
-        }
-
-        const width = input.getBoundingClientRect().width || 1;
-        const probe = probeAtStudy(Number(input.dataset.studyDuration) || duration, width, event.offsetX);
-        if (!probe) {
-            return;
-        }
-
-        const max = Number(input.max);
-        const start = Math.max(0, Math.min(probe.start, Number.isFinite(max) ? max : probe.start));
-        input.value = String(start);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
     input.addEventListener("mousemove", (event) => {
         const width = input.getBoundingClientRect().width || 1;
         const probe = probeAtStudy(Number(input.dataset.studyDuration) || 0, width, event.offsetX);

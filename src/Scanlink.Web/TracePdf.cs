@@ -38,7 +38,7 @@ public static class TracePdf
     private const double PtPerMm = 72d / 25.4d;
     private const double Edge = 12;
     private const double CaliperColumn = 16;
-    private const double Footer = 18;
+    private const double Footer = 28;
 
     private static readonly string[] ProbeColors = ["#1d6b52", "#1d4e89", "#9a3412", "#6b3fa0", "#0f766e", "#a16207", "#9f1239", "#3f6212"];
 
@@ -144,11 +144,8 @@ public static class TracePdf
                 graphics.DrawString($"{caliperUv:0} мкВ", label, XBrushes.Black, left + width - 34, last + 11);
             }
 
-            var second = Math.Min(width, mmPerSec * PtPerMm);
-            var tick = bottom + 11;
-            graphics.DrawLine(scale, left + width - second, tick, left + width, tick);
-            graphics.DrawString("1 с", label, XBrushes.Black, left + width - second, tick - 2);
-            graphics.DrawString(Clock(pageStart), label, new XSolidBrush(XColor.FromArgb(0x3d, 0x4a, 0x5c)), left, tick + 2);
+            var second = Math.Min(width * 0.18, mmPerSec * PtPerMm);
+            DrawTimeScale(graphics, scale, label, pageStart, pageSeconds, left, width, bottom, second);
         }
 
         using var output = new MemoryStream();
@@ -268,6 +265,47 @@ public static class TracePdf
     {
         var rgb = Convert.ToInt32(html.TrimStart('#'), 16);
         return XColor.FromArgb(0xff, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    }
+
+    private static readonly double[] TimeSteps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+
+    private static void DrawTimeScale(XGraphics graphics, XPen pen, XFont font, double pageStart, double pageSeconds, double left, double width, double bottom, double second)
+    {
+        var ink = new XSolidBrush(XColor.FromArgb(0x3d, 0x4a, 0x5c));
+        var axis = bottom + 3;
+        graphics.DrawLine(pen, left, axis, left + width, axis);
+        var barLeft = left + width - second;
+        graphics.DrawLine(pen, barLeft, axis - 4, left + width, axis - 4);
+        graphics.DrawString("1 с", font, XBrushes.Black, barLeft, axis - 6);
+        var step = TimeStep(pageSeconds, width);
+        var first = Math.Ceiling((pageStart - 1e-6) / step) * step;
+        if (first < pageStart)
+            first += step;
+        for (var t = first; t <= pageStart + pageSeconds + 1e-4; t += step)
+        {
+            var x = left + (t - pageStart) / pageSeconds * width;
+            if (x < left - 0.4 || x > left + width + 0.4)
+                continue;
+            graphics.DrawLine(pen, x, axis, x, axis + 5);
+            var text = Clock(t);
+            var size = graphics.MeasureString(text, font);
+            var textX = x - size.Width / 2;
+            if (textX < left - 1 || textX + size.Width > barLeft - 4)
+                continue;
+            graphics.DrawString(text, font, ink, textX, axis + 15);
+        }
+    }
+
+    private static double TimeStep(double seconds, double width)
+    {
+        var needed = seconds / Math.Max(1, width / 42);
+        foreach (var step in TimeSteps)
+        {
+            if (step >= needed - 0.01)
+                return step;
+        }
+
+        return TimeSteps[^1];
     }
 
     private static string Clock(double seconds)

@@ -1,6 +1,5 @@
-<div class="door">
-    <form class="door-card" @onsubmit="Submit" @onsubmit:preventDefault>
-        <h1>Вход</h1>
+<form class="door-card" @onsubmit="Submit" @onsubmit:preventDefault>
+        <h1 id="auth-title">Вход</h1>
         <label>
             Логин
             <input @bind="login" autocomplete="username" disabled="@busy" />
@@ -16,4 +15,3 @@
         <button class="button" type="submit" disabled="@busy">Войти</button>
         <button class="button ghost" type="button" @onclick="OnRegister" disabled="@busy">Регистрация клиента</button>
     </form>
-</div>

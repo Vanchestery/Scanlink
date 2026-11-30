@@ -1,8 +1,7 @@
 @inject DoorClient Door
 
-<div class="door">
-    <form class="door-card" @onsubmit="Submit" @onsubmit:preventDefault>
-        <h1>Регистрация</h1>
+<form class="door-card" @onsubmit="Submit" @onsubmit:preventDefault>
+        <h1 id="auth-title">Регистрация</h1>
         <p>После входа можно отправить файл на заключение.</p>
         <label>
             ФИО
@@ -27,7 +26,6 @@
         <button class="button" type="submit" disabled="@busy">Создать вход</button>
         <button class="button ghost" type="button" @onclick="OnCancel" disabled="@busy">К входу</button>
     </form>
-</div>
 
 @code {
     [Parameter]

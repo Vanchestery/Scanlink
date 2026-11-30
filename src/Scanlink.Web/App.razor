@@ -12,13 +12,6 @@ else if (inviteToken is not null)
         <InviteAccept Token="@inviteToken" />
     </div>
 }
-else if (registering)
-{
-    <div class="shell">
-        <SiteBar />
-        <ClientRegister OnEntered="Enter" OnCancel="StopRegister" />
-    </div>
-}
 else if (inside && client)
 {
     <div class="shell">
@@ -35,15 +28,16 @@ else if (inside && sender)
 }
 else if (inside && doctor)
 {
-    <div class="shell">
-        <SiteBar Who="@Who" SignedIn="true" OnLeave="Leave" />
-        <div class="work">
+        <div class="shell @(place == "tape" ? "wide" : null)">
+        <SiteBar Who="@Who" SignedIn="true" OnLeave="Leave">
             <nav class="nav no-print">
                 <button type="button" class="@(place == "tape" ? "on" : null)" @onclick="ShowTape">Лента</button>
                 <button type="button" class="@(place == "requests" ? "on" : null)" @onclick="ShowRequests">Запросы</button>
                 <button type="button" class="@(place == "orgs" ? "on" : null)" @onclick="ShowOrgs">Организации</button>
                 <button type="button" class="@(place == "invites" ? "on" : null)" @onclick="ShowInvites">Приглашения</button>
             </nav>
+        </SiteBar>
+        <div class="work">
             <div class="work-main">
                 <div class="@(place == "tape" ? "fit" : "away")">
                     <Viewer StudyId="@studyId" StudyToken="studyToken" OnLeaveStudy="LeaveStudy" />
@@ -57,7 +51,7 @@ else if (inside && doctor)
 }
 else if (inside)
 {
-    <div class="shell">
+    <div class="shell wide">
         <SiteBar Who="@Who" SignedIn="true" OnLeave="Leave" />
         <Viewer StudyId="@studyId" StudyToken="studyToken" OnLeaveStudy="LeaveStudy" />
     </div>
@@ -65,15 +59,20 @@ else if (inside)
 else
 {
     <div class="shell">
-        <SiteBar />
-        <LoginDoor OnEntered="Enter" OnRegister="StartRegister" />
+        <SiteBar OnEnter="OpenAuth" />
+        <HomeLanding OnEnter="OpenAuth" OnRegister="OpenRegister" />
+        @if (authOpen)
+        {
+            <AuthDialog StartOnRegister="authRegister" OnClose="CloseAuth" OnEntered="Enter" />
+        }
     </div>
 }
 
 @code {
     private bool ready;
     private bool inside;
-    private bool registering;
+    private bool authOpen;
+    private bool authRegister;
     private string? role;
     private string login = "";
     private string displayName = "";
@@ -111,13 +110,28 @@ else
         login = who?.Login ?? "";
         displayName = who?.Name ?? "";
         inviteToken = null;
-        registering = false;
+        authOpen = false;
+        authRegister = false;
         place = "requests";
     }
 
-    private void StartRegister() => registering = true;
+    private void OpenAuth()
+    {
+        authRegister = false;
+        authOpen = true;
+    }
 
-    private void StopRegister() => registering = false;
+    private void OpenRegister()
+    {
+        authRegister = true;
+        authOpen = true;
+    }
+
+    private void CloseAuth()
+    {
+        authOpen = false;
+        authRegister = false;
+    }
 
     private void ShowTape() => place = "tape";
 

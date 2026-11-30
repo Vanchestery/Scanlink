@@ -1,0 +1,37 @@
+<section class="home">
+    <div class="home-inner">
+        <p class="kicker">nevrolab.ru</p>
+        <h1>Чтение ЭЭГ<br /><em>в браузере.</em></h1>
+        <p class="lede">Врач открывает запись и пишет заключение здесь. Организации и частные клиенты присылают исследование со своего входа. Читатели заходят только по приглашению.</p>
+        <div class="home-actions">
+            <button type="button" class="button roomy" @onclick="OnEnter">Войти</button>
+            <button type="button" class="textish" @onclick="OnRegister">Регистрация частного клиента</button>
+        </div>
+        <ol class="home-facts">
+            <li>
+                <span>01</span>
+                <strong>Врач</strong>
+                <p>Смотрит ленту, отмечает фрагмент и пишет заключение. Протокол собирается на этом компьютере.</p>
+            </li>
+            <li>
+                <span>02</span>
+                <strong>Организация</strong>
+                <p>Присылает исследование со своего входа и забирает заключение в запросе.</p>
+            </li>
+            <li>
+                <span>03</span>
+                <strong>Частный клиент</strong>
+                <p>Регистрируется, отправляет файл и читает заключение у себя.</p>
+            </li>
+        </ol>
+        <p class="home-note">Оплаты на сайте нет. Открытой записи врачей нет.</p>
+    </div>
+</section>
+
+@code {
+    [Parameter]
+    public EventCallback OnEnter { get; set; }
+
+    [Parameter]
+    public EventCallback OnRegister { get; set; }
+}

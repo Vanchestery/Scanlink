@@ -1,0 +1,52 @@
+<div class="auth-layer" @ref="layer" tabindex="-1" @onkeydown="Key" @onclick="OnClose">
+    <section class="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title" @onclick:stopPropagation="true">
+        <button type="button" class="report-x" @onclick="OnClose" aria-label="Закрыть">×</button>
+        @if (register)
+        {
+            <ClientRegister OnEntered="OnEntered" OnCancel="ShowLogin" />
+        }
+        else
+        {
+            <LoginDoor OnEntered="OnEntered" OnRegister="ShowRegister" />
+        }
+    </section>
+</div>
+
+@code {
+    private bool register;
+    private bool applied;
+    private ElementReference layer;
+
+    [Parameter]
+    public bool StartOnRegister { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    [Parameter]
+    public EventCallback OnEntered { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (applied)
+            return;
+        register = StartOnRegister;
+        applied = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await layer.FocusAsync();
+    }
+
+    private void ShowRegister() => register = true;
+
+    private void ShowLogin() => register = false;
+
+    private async Task Key(KeyboardEventArgs key)
+    {
+        if (key.Key == "Escape")
+            await OnClose.InvokeAsync();
+    }
+}

@@ -1,13 +1,20 @@
 <header class="site no-print">
-    <strong>Scanlink</strong>
-    @if (SignedIn)
-    {
-        @if (!string.IsNullOrWhiteSpace(Who))
+    <div class="site-inner">
+        <span class="mark">Невролаб</span>
+        @ChildContent
+        @if (SignedIn)
         {
-            <span class="site-who">@Who</span>
+            @if (!string.IsNullOrWhiteSpace(Who))
+            {
+                <span class="site-who">@Who</span>
+            }
+            <button type="button" class="button ghost" @onclick="OnLeave">Выйти</button>
         }
-        <button type="button" class="button ghost" @onclick="OnLeave">Выйти</button>
-    }
+        else if (OnEnter.HasDelegate)
+        {
+            <button type="button" class="button ghost" @onclick="OnEnter">Войти</button>
+        }
+    </div>
 </header>
 
 @code {
@@ -19,4 +26,10 @@
 
     [Parameter]
     public EventCallback OnLeave { get; set; }
+
+    [Parameter]
+    public EventCallback OnEnter { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
 }

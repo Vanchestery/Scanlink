@@ -99,7 +99,7 @@ public partial class ReportDialog : ComponentBase
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=10");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=15");
     }
 
     private void Start() => step = Path.First();

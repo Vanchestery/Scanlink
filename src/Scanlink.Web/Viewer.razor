@@ -23,6 +23,10 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.5h8.5L18 9v9.5H6z" /><path d="M8.5 12h5M8.5 15h3.5" /></svg>
                     Подпись
                 </button>
+                <button type="button" class="button ghost tool @(amplitudeOn ? "on" : null)" @onclick="ToggleAmplitude" disabled="@NoWaves" aria-pressed="@amplitudeOn" title="@(amplitudeOn ? "Убрать частоту и амплитуду на волне" : "Показывать частоту и амплитуду на волне")">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 14.5c2.2-6 3.4-6 4.8 0s2.4 6 4.6 0 2.6-6 4.8 0 2.4 6 2.8 0" /></svg>
+                    Амплитуда
+                </button>
                 <button type="button" class="button ghost tool" @onclick="ShowVideo" disabled="@NoWaves">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5h16v9H4z" /><path d="M10 10v4.5l4-2.25z" /></svg>
                     Добавить видео
@@ -33,49 +37,26 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V4.5h10V8" /><path d="M6 16.5H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-1" /><path d="M7 13.5h10V20H7z" /></svg>
                     Печать
                 </button>
+                <button type="button" class="button ghost tool @(!string.IsNullOrWhiteSpace(conclusion) ? "on" : null)" @onclick="OpenConclusion" disabled="@NoWaves">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.5h12v13H6z" /><path d="M9 9.5h6M9 13h6" /></svg>
+                    Заключение
+                </button>
                 <button type="button" class="button ghost tool" @onclick="OpenReport" disabled="@NoWaves">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7L18.5 8V20.5H7z" /><path d="M14 3.5V8h4.5" /><path d="M9.5 12.5h5M9.5 16h5" /></svg>
                     Отчет
                 </button>
             </div>
-            <div class="title">
-                <strong>@(fileName ?? "Лента ЭЭГ")</strong>
-                @if (!string.IsNullOrWhiteSpace(studyClientName))
-                {
-                    <span>@studyClientName</span>
-                }
-                @if (PatientPassport.Line(studySex, studyAgeYears, studyAgeMonths) is string passport && passport.Length > 0)
-                {
-                    <span>@passport</span>
-                }
-                @if (!string.IsNullOrWhiteSpace(studySenderName))
-                {
-                    <span>от @studySenderName</span>
-                }
-                <span>@Summary</span>
-            </div>
+            @if (recording is not null)
+            {
+                <div class="file-slot">
+                    <button type="button" class="button ghost tool" @onclick="OpenInfo" disabled="@NoWaves">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5" /><path d="M12 11v5M12 8h.01" /></svg>
+                        Инфо
+                    </button>
+                    <strong class="file-name" title="@fileName">@fileName</strong>
+                </div>
+            }
         </div>
-        @if (StudyId is not null)
-        {
-            <div class="study-box no-print">
-                <label>
-                    Заключение
-                    <textarea rows="3" @bind="conclusion" disabled="@(conclusionSent || loading)"></textarea>
-                </label>
-                @if (conclusionSent)
-                {
-                    <p>Заключение прикреплено к отчету.</p>
-                }
-                else
-                {
-                    <button class="button" type="button" @onclick="SendConclusion" disabled="@loading">Прикрепить к отчету</button>
-                }
-                @if (conclusionMessage is not null)
-                {
-                    <p class="error">@conclusionMessage</p>
-                }
-            </div>
-        }
         <div class="row controls no-print">
             <label>
                 мкВ/мм
@@ -150,6 +131,10 @@
                 </div>
             </details>
             <span class="window">@WindowLabel</span>
+            @if (recording is not null)
+            {
+                <span class="tape-facts">@TapeFacts</span>
+            }
         </div>
         <p class="print-only">@PrintSummary</p>
         @if (!string.IsNullOrEmpty(MontageNote))
@@ -164,7 +149,6 @@
         {
             <p class="error">@error</p>
         }
-        <p class="hint no-print">@(StudyId is null ? "Файл остаётся в браузере и никуда не отправляется. Ленту двигают мышью и колесом. На волне видна зелёная черта по оси и подпись частоты с амплитудой. Линейкой измеряют отрезок, подписью обводят зону." : "Это файл из запроса. Заключение уйдёт клиенту, протокол с кнопки «Отчет» останется на этом экране. На волне видна зелёная черта по оси и подпись частоты с амплитудой.")</p>
     </header>
 
     <div class="workspace">
@@ -226,6 +210,102 @@
             }
         </div>
         <div class="busy" aria-hidden="true"><div class="chip"><i></i><span>Считаю ленту</span></div></div>
+        @if (conclusionOpen)
+        {
+            <div class="conclusion-layer no-print">
+                <section class="report-card conclusion-card" role="dialog" aria-modal="true" aria-labelledby="conclusion-title">
+                    <header class="report-head">
+                        <h2 id="conclusion-title">Заключение</h2>
+                        <button type="button" class="report-x" @onclick="CloseConclusion" aria-label="Закрыть">×</button>
+                    </header>
+                    <textarea rows="8" maxlength="4000" @bind="conclusionDraft" @bind:event="oninput"></textarea>
+                    @if (conclusionMessage is not null)
+                    {
+                        <p class="error">@conclusionMessage</p>
+                    }
+                    <button class="button" type="button" @onclick="WriteConclusion" disabled="@conclusionBusy">Записать</button>
+                </section>
+            </div>
+        }
+        @if (infoOpen && recording is not null)
+        {
+            <div class="conclusion-layer no-print">
+                <section class="report-card info-card" role="dialog" aria-modal="true" aria-labelledby="info-title">
+                    <header class="report-head">
+                        <h2 id="info-title">Инфо</h2>
+                        <button type="button" class="report-x" @onclick="CloseInfo" aria-label="Закрыть">×</button>
+                    </header>
+                    <div class="info-body">
+                        <h3>Пациент</h3>
+                        @if (PatientRows().Count == 0)
+                        {
+                            <p class="hint">@(StudyId is null ? "Файл открыт с диска, паспорт пациента к нему не приложен." : "В запросе паспорт не заполнен.")</p>
+                        }
+                        else
+                        {
+                            <dl>
+                                @foreach (var row in PatientRows())
+                                {
+                                    <dt>@row.Label</dt>
+                                    <dd>@row.Value</dd>
+                                }
+                            </dl>
+                        }
+                        <h3>Файл</h3>
+                        <dl>
+                            @foreach (var row in FileRows())
+                            {
+                                <dt>@row.Label</dt>
+                                <dd>@row.Value</dd>
+                            }
+                        </dl>
+                        <h3>Каналы</h3>
+                        <table class="info-channels">
+                            <thead>
+                                <tr>
+                                    <th>Канал</th>
+                                    <th>Гц</th>
+                                    <th>Единица</th>
+                                    <th>Диапазон</th>
+                                    <th>Датчик</th>
+                                    <th>Фильтр в файле</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var signal in recording.Signals)
+                                {
+                                    <tr>
+                                        <td>@ShowCell(signal.Label)</td>
+                                        @if (signal.IsAnnotation)
+                                        {
+                                            <td colspan="5">отметки</td>
+                                        }
+                                        else
+                                        {
+                                            <td>@(signal.SampleRateHz?.ToString("0.##", russian) ?? "—")</td>
+                                            <td>@ShowCell(signal.Dimension)</td>
+                                            <td>@SignalRange(signal)</td>
+                                            <td>@ShowCell(signal.Transducer)</td>
+                                            <td>@ShowCell(signal.Prefiltering)</td>
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                        @if (probeMarks.Length > 0)
+                        {
+                            <h3>Пробы</h3>
+                            <ul class="info-probes">
+                                @foreach (var probe in probeMarks)
+                                {
+                                    <li>@probe.Name <span>@FormatFullClock(probe.Start)–@FormatFullClock(probe.Start + probe.Seconds)</span></li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                </section>
+            </div>
+        }
         @if (ShowPaper)
         {
             @if (waveTip is not null)
@@ -240,7 +320,7 @@
                     </button>
                 </div>
                 <div class="time-paper">
-                    <canvas @ref="rulerCanvas"></canvas>
+                    <canvas @ref="rulerCanvas" title="Синяя черта и фотоаппарат — правый край листа, если печатать экран"></canvas>
                     @if (HasProbes)
                     {
                         <div class="study-scale">
@@ -313,8 +393,8 @@
                     }
                     <label class="report-check"><input type="radio" name="print-scope" checked="@(printScope == "all")" @onchange='() => printScope = "all"' /> Вся запись</label>
                     <h3>Лист</h3>
-                    <label class="report-check"><input type="radio" name="print-side" checked="@printLandscape" @onchange="() => printLandscape = true" /> Альбомная</label>
-                    <label class="report-check"><input type="radio" name="print-side" checked="@(!printLandscape)" @onchange="() => printLandscape = false" /> Книжная</label>
+                    <label class="report-check"><input type="radio" name="print-side" checked="@printLandscape" @onchange="() => SetPrintSide(true)" /> Альбомная</label>
+                    <label class="report-check"><input type="radio" name="print-side" checked="@(!printLandscape)" @onchange="() => SetPrintSide(false)" /> Книжная</label>
                     <p class="hint">@PrintNote</p>
                     <p class="hint">PDF скачивается на этот компьютер и на сервер не уходит.</p>
                     @if (printError is not null)
