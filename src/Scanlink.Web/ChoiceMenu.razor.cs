@@ -68,7 +68,7 @@ public partial class ChoiceMenu : ComponentBase
             return;
         }
 
-        module ??= await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=15");
+        module ??= await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=21");
         box = await module.InvokeAsync<ChoiceBox>("choiceBox", anchor);
         open = true;
         focusSelected = true;

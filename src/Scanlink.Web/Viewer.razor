@@ -114,6 +114,18 @@
                     <option value="@Scanlink.Signal.Montage.Transverse">Биполярное поперечное 1</option>
                 </select>
             </label>
+            @foreach (var lead in PolyLeads)
+            {
+                <label>
+                    @lead.Label.Trim() @PolyUnit(lead)
+                    <select value="@PolyUnits(lead).ToString(System.Globalization.CultureInfo.InvariantCulture)" @onchange="(e) => OnPolyUnits(lead, e)" disabled="@NoWaves">
+                        @foreach (var value in PolyOptions(lead))
+                        {
+                            <option value="@value.ToString(System.Globalization.CultureInfo.InvariantCulture)">@Scanlink.Signal.PolyScale.Format(value)</option>
+                        }
+                    </select>
+                </label>
+            }
             <details class="channel-menu no-print" disabled="@NoWaves">
                 <summary>Видимость каналов</summary>
                 <div class="channel-panel">
@@ -187,7 +199,13 @@
                         }
                         @foreach (var lead in Shown)
                         {
-                            <div class="label" style="@LabelStyle" title="@lead.Label">@lead.Label</div>
+                            <div class="label @(IsPoly(lead) ? "poly" : null)" style="@LabelStyle" title="@LeadTitle(lead)">
+                                <span>@lead.Label.Trim()</span>
+                                @if (pitchPx >= 28 && PulseText(lead) is string pulse)
+                                {
+                                    <span class="poly-readout">@pulse</span>
+                                }
+                            </div>
                         }
                     </div>
                     <div class="paper" @ref="paper">
@@ -321,6 +339,12 @@
                 </div>
                 <div class="time-paper">
                     <canvas @ref="rulerCanvas" title="Синяя черта и фотоаппарат — правый край листа, если печатать экран"></canvas>
+                    <div class="time-labels">
+                        @foreach (var mark in TimeMarks)
+                        {
+                            <span style="left:@mark.Left">@mark.Text</span>
+                        }
+                    </div>
                     @if (HasProbes)
                     {
                         <div class="study-scale">

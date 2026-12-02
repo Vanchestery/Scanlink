@@ -22,6 +22,8 @@ public partial class Viewer : ComponentBase
 
     private readonly CultureInfo invariant = CultureInfo.InvariantCulture;
     private readonly CultureInfo russian = CultureInfo.GetCultureInfo("ru-RU");
+    private readonly Dictionary<string, double> polyUnits = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, double> polySwing = new(StringComparer.Ordinal);
 
     [Inject]
     private IJSRuntime Js { get; set; } = default!;
@@ -128,7 +130,10 @@ public partial class Viewer : ComponentBase
     private int stageHeight;
     private double pitchPx = ChannelPitch.Comfortable;
     private double viewStart;
+    private const string PolyInk = "#c62828";
     private double uvPerMm = 7;
+    private bool gainHeld;
+    private double cachedReach = -1;
     private double mmPerSec = 30;
     private double? highPass = 0.7;
     private double? lowPass = 60;
@@ -172,13 +177,18 @@ public partial class Viewer : ComponentBase
                     .ToArray();
             }
 
-            return Montage.Resolve(
+            var derived = Montage.Resolve(
                     montage,
                     Waves.Select(signal => new NamedChannel(signal.Index, signal.Label, signal.SampleRateHz!.Value)).ToArray())
                 .Select(pair => new TraceLead(pair.Label, pair.Label, pair.SampleRateHz, pair.Grid1, pair.Grid2))
-                .ToArray();
+                .ToList();
+            foreach (var signal in Waves.Where(signal => PolyLead.IsNamed(signal.Label)))
+                derived.Add(new TraceLead("s" + signal.Index, signal.Label, signal.SampleRateHz!.Value, signal.Index, -1));
+            return derived;
         }
     }
+
+    private IEnumerable<TraceLead> PolyLeads => Shown.Where(IsPoly);
 
     private IEnumerable<TraceLead> Shown => Leads.Where(lead => !hiddenChannels.Contains(lead.Key));
 
@@ -187,9 +197,10 @@ public partial class Viewer : ComponentBase
         get
         {
             var scheme = Montage.Pairs(montage);
-            if (scheme.Count == 0 || Leads.Count == scheme.Count)
+            var eeg = Leads.Count(lead => !IsPoly(lead));
+            if (scheme.Count == 0 || eeg == scheme.Count)
                 return "";
-            return $"В файле нашлись {Leads.Count} из {scheme.Count} пар. Остальные электроды в записи не названы.";
+            return $"В файле нашлись {eeg} из {scheme.Count} пар. Остальные электроды в записи не названы.";
         }
     }
 
@@ -274,7 +285,7 @@ public partial class Viewer : ComponentBase
     {
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=15");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=21");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
         }
@@ -728,6 +739,13 @@ public partial class Viewer : ComponentBase
     private async Task OnUv(ChangeEventArgs args)
     {
         uvPerMm = double.Parse(args.Value?.ToString() ?? "7", invariant);
+        gainHeld = true;
+        await DrawCore();
+    }
+
+    private async Task OnPolyUnits(TraceLead lead, ChangeEventArgs args)
+    {
+        polyUnits[lead.Key] = double.Parse(args.Value?.ToString() ?? "1", invariant);
         await DrawCore();
     }
 
@@ -1411,6 +1429,11 @@ public partial class Viewer : ComponentBase
             changed = true;
         }
 
+        var gainBefore = uvPerMm;
+        FitGain();
+        if (Math.Abs(gainBefore - uvPerMm) > 0.01)
+            changed = true;
+
         return changed;
     }
 
@@ -1569,7 +1592,15 @@ public partial class Viewer : ComponentBase
                 if (ticket != stripTicket)
                     return;
                 var channel = RasterLead(waves[i], filter, pad, origin, span, columns);
-                await module.InvokeVoidAsync("draftChannel", i, channel.Lower, channel.Upper);
+                var poly = IsPoly(waves[i]);
+                await module.InvokeVoidAsync(
+                    "draftChannel",
+                    i,
+                    channel.Lower,
+                    channel.Upper,
+                    poly ? PolyUnits(waves[i]) : 0,
+                    poly,
+                    poly ? PolyInk : "");
                 await Breathe();
             }
 
@@ -1650,6 +1681,11 @@ public partial class Viewer : ComponentBase
         reportDraft = new ReportDraft();
         ApplyPassport();
         hiddenChannels.Clear();
+        polyUnits.Clear();
+        polySwing.Clear();
+        gainHeld = false;
+        cachedReach = -1;
+        uvPerMm = 7;
         montage = Montage.Monopolar;
         ClearMark();
         notes.Clear();
@@ -1667,7 +1703,12 @@ public partial class Viewer : ComponentBase
             Montage.Subtract(samples, other);
         }
 
-        if (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.NotchHz is not null)
+        if (IsPoly(lead))
+            PolyVoltage.ToMicrovolts(samples, VoltageFactor(lead));
+
+        if (PolyLead.CountsPulse(lead.Label))
+            DisplayFilterEngine.Apply(samples, lead.SampleRateHz, new DisplayFilter(null, PolyLead.PulseDisplayLowPassHz, null));
+        else if (!IsPoly(lead) && (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.NotchHz is not null))
             DisplayFilterEngine.Apply(samples, lead.SampleRateHz, filter);
         return samples;
     }
@@ -1740,6 +1781,52 @@ public partial class Viewer : ComponentBase
 
     private static string FormatOptional(double? value) =>
         value?.ToString(CultureInfo.InvariantCulture) ?? "";
+
+    private readonly record struct TimeMark(string Text, string Left);
+
+    private IEnumerable<TimeMark> TimeMarks
+    {
+        get
+        {
+            if (recording is null || paperWidth < 40)
+                yield break;
+
+            var seconds = VisibleSeconds;
+            if (seconds <= 0.05)
+                yield break;
+
+            var step = ScaleStep(seconds, paperWidth);
+            var start = viewStart;
+            var first = Math.Ceiling(start / step - 1e-9) * step;
+            var edge = 36d / paperWidth;
+            for (var t = first; t <= start + seconds + 1e-6; t += step)
+            {
+                var ratio = (t - start) / seconds;
+                if (ratio < edge || ratio > 1 - edge)
+                    continue;
+
+                yield return new TimeMark(FormatScaleClock(t), (ratio * 100).ToString("0.####", invariant) + "%");
+            }
+        }
+    }
+
+    private static double ScaleStep(double seconds, double width)
+    {
+        var room = width / seconds;
+        foreach (var step in new[] { 1d, 5, 10, 30, 60 })
+        {
+            if (step * room >= 72)
+                return step;
+        }
+
+        return 60;
+    }
+
+    private static string FormatScaleClock(double seconds)
+    {
+        var whole = Math.Max(0, (int)Math.Round(seconds, MidpointRounding.AwayFromZero));
+        return $"{whole / 3600}:{whole / 60 % 60:00}:{whole % 60:00}";
+    }
 
     private static string FormatClock(double seconds)
     {
@@ -1919,9 +2006,11 @@ public partial class Viewer : ComponentBase
             var filter = new DisplayFilter(highPass, lowPass, notchHz);
             var strips = waves.Select(lead => new TraceStrip
             {
-                Label = lead.Label,
+                Label = LeadTitle(lead),
                 SampleRateHz = lead.SampleRateHz,
                 Samples = ReadLead(lead, filter, start, seconds),
+                UnitsPerMm = IsPoly(lead) ? PolyUnits(lead) : null,
+                Clip = IsPoly(lead),
             }).ToArray();
             var patient = studyClientName?.Trim() ?? "";
             var passport = PatientPassport.Line(studySex, studyAgeYears, studyAgeMonths);
@@ -2100,6 +2189,165 @@ public partial class Viewer : ComponentBase
         public double?[] Lower { get; set; } = [];
         public double?[] Upper { get; set; } = [];
     }
+
+    private static bool IsPoly(TraceLead lead) => PolyLead.IsNamed(lead.Label);
+
+    private void FitGain()
+    {
+        if (gainHeld || recording is null)
+            return;
+        if (cachedReach < 0)
+            cachedReach = MeasureReach();
+        if (cachedReach <= 0)
+            return;
+
+        var halfMm = Math.Max(8, pitchPx) / 2 / PixelsPerMillimetre;
+        uvPerMm = GainFit.Pick(cachedReach, halfMm, Sensitivities);
+    }
+
+    private double MeasureReach()
+    {
+        var span = recording!.RecordedSpanSeconds;
+        if (span <= 0)
+            return 0;
+
+        var starts = new[] { 0d, span * 0.5, Math.Max(0, span - 10) };
+        var reaches = new List<double>();
+        foreach (var signal in Waves)
+        {
+            if (PolyLead.IsNamed(signal.Label) || signal.SampleRateHz is not > 0)
+                continue;
+            foreach (var start in starts)
+            {
+                var seconds = Math.Min(10, span - start);
+                if (seconds < 0.5)
+                    continue;
+                var samples = recording.ReadPhysical(signal.Index, start, seconds).Samples;
+                var reach = GainFit.Percentile(samples, 0.95, 10);
+                if (reach > 0)
+                    reaches.Add(reach);
+            }
+        }
+
+        if (reaches.Count == 0)
+            return 0;
+
+        reaches.Sort();
+        return reaches[reaches.Count / 2];
+    }
+
+    private string LeadTitle(TraceLead lead)
+    {
+        var pulse = PulseText(lead);
+        var name = lead.Label.Trim();
+        return pulse is null ? name : name + " · " + pulse;
+    }
+
+    private string? PulseText(TraceLead lead)
+    {
+        if (recording is null || !PolyLead.CountsPulse(lead.Label))
+            return null;
+
+        var seconds = Math.Clamp(Math.Max(VisibleSeconds, 15), 0, Math.Max(0, recording.RecordedSpanSeconds - viewStart));
+        if (seconds < 2)
+            return null;
+
+        var samples = recording.ReadPhysical(lead.Grid1, viewStart, seconds).Samples;
+        var bpm = PulseRate.BeatsPerMinute(samples, lead.SampleRateHz);
+        return bpm is int rate ? rate.ToString(russian) + " уд/мин" : null;
+    }
+
+    private string PolyUnit(TraceLead lead) =>
+        PolyVoltage.MicrovoltsPerUnit(SignalOf(lead)?.Dimension) is not null
+            ? "мкВ/мм"
+            : FileUnit(lead);
+
+    private string FileUnit(TraceLead lead)
+    {
+        var dimension = SignalOf(lead)?.Dimension.Trim() ?? "";
+        return dimension.Length == 0 ? "ед./мм" : dimension + "/мм";
+    }
+
+    private double VoltageFactor(TraceLead lead) =>
+        PolyVoltage.MicrovoltsPerUnit(SignalOf(lead)?.Dimension) ?? 1;
+
+    private double PolyUnits(TraceLead lead)
+    {
+        if (polyUnits.TryGetValue(lead.Key, out var chosen))
+            return chosen;
+
+        return AutoPolyUnits(lead);
+    }
+
+    private double AutoPolyUnits(TraceLead lead)
+    {
+        if (!polySwing.TryGetValue(lead.Key, out var swing))
+        {
+            swing = MeasurePolySwing(lead);
+            polySwing[lead.Key] = swing;
+        }
+
+        var fit = swing > 0
+            ? PolyScale.ForSwing(swing, pitchPx, PixelsPerMillimetre)
+            : FitOf(lead);
+        return PolyScale.AtLeast(fit, PolyScale.Steps(fit));
+    }
+
+    private double MeasurePolySwing(TraceLead lead)
+    {
+        if (recording is null)
+            return 0;
+
+        var span = recording.RecordedSpanSeconds;
+        if (span <= 0)
+            return 0;
+
+        var seconds = Math.Min(span, 120);
+        var start = Math.Max(0, span * 0.5 - seconds / 2);
+        seconds = Math.Min(seconds, span - start);
+        if (seconds < 0.5)
+            return 0;
+
+        var samples = recording.ReadPhysical(lead.Grid1, start, seconds).Samples;
+        PolyVoltage.ToMicrovolts(samples, VoltageFactor(lead));
+        if (PolyLead.CountsPulse(lead.Label))
+            DisplayFilterEngine.Apply(samples, lead.SampleRateHz, new DisplayFilter(null, PolyLead.PulseDisplayLowPassHz, null));
+
+        return PolyScale.Swing(samples);
+    }
+
+    private double[] PolyOptions(TraceLead lead)
+    {
+        var auto = AutoPolyUnits(lead);
+        var steps = PolyScale.Steps(auto).ToList();
+        if (!steps.Contains(auto))
+        {
+            steps.Add(auto);
+            steps.Sort();
+        }
+
+        if (polyUnits.TryGetValue(lead.Key, out var chosen) && !steps.Contains(chosen))
+        {
+            steps.Add(chosen);
+            steps.Sort();
+        }
+
+        return steps.ToArray();
+    }
+
+    private double FitOf(TraceLead lead)
+    {
+        var signal = SignalOf(lead);
+        var factor = VoltageFactor(lead);
+        var min = (signal?.PhysicalMin ?? -1) * factor;
+        var max = (signal?.PhysicalMax ?? 1) * factor;
+        return PolyScale.Fit(min, max, pitchPx, PixelsPerMillimetre);
+    }
+
+    private EdfSignal? SignalOf(TraceLead lead) =>
+        recording is null || lead.Grid1 < 0 || lead.Grid1 >= recording.Signals.Count
+            ? null
+            : recording.Signals[lead.Grid1];
 
     private readonly record struct TraceLead(string Key, string Label, double SampleRateHz, int Grid1, int Grid2);
 }

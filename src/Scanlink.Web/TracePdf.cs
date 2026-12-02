@@ -10,6 +10,11 @@ public sealed class TraceStrip
     public double SampleRateHz { get; init; }
 
     public double[] Samples { get; init; } = [];
+
+    /// <summary>Своя шкала поликанала. Пусто — общая шкала листа.</summary>
+    public double? UnitsPerMm { get; init; }
+
+    public bool Clip { get; init; }
 }
 
 public sealed class TraceNote
@@ -78,6 +83,7 @@ public static class TracePdf
         using var document = new PdfDocument();
         document.Info.Title = "Лента ЭЭГ";
         var trace = new XPen(XColor.FromArgb(0x1e, 0x3a, 0x8a), 0.6);
+        var poly = new XPen(XColor.FromArgb(0xc6, 0x28, 0x28), 0.6);
         var scale = new XPen(XColors.Black, 0.9);
         var hair = new XPen(XColor.FromArgb(0xe7, 0xdc, 0xc0), 0.4);
         var framePen = new XPen(XColors.Black, 1);
@@ -120,7 +126,19 @@ public static class TracePdf
             {
                 var baseline = top + i * pitch + pitch / 2;
                 graphics.DrawLine(hair, left, baseline, left + width, baseline);
-                DrawStrip(graphics, trace, strips[i], startSeconds, pageStart, pageSeconds, left, width, baseline, ptPerUv);
+                var units = strips[i].UnitsPerMm ?? uvPerMm;
+                var scalePerUnit = PtPerMm / Math.Max(0.1, units);
+                if (strips[i].Clip)
+                {
+                    var row = graphics.Save();
+                    graphics.IntersectClip(new XRect(left, baseline - pitch / 2, width, pitch));
+                    DrawStrip(graphics, poly, strips[i], startSeconds, pageStart, pageSeconds, left, width, baseline, scalePerUnit);
+                    graphics.Restore(row);
+                }
+                else
+                {
+                    DrawStrip(graphics, trace, strips[i], startSeconds, pageStart, pageSeconds, left, width, baseline, ptPerUv);
+                }
             }
 
             DrawProbes(graphics, probes, pageStart, pageSeconds, left, width, top, bottom - top);
@@ -131,6 +149,8 @@ public static class TracePdf
             {
                 var baseline = top + i * pitch + pitch / 2;
                 DrawLeadName(graphics, label, lead, strips[i].Label, left + 2, baseline + 3);
+                if (strips[i].Clip)
+                    continue;
                 var bar = caliperUv * ptPerUv;
                 var x = left + width + 6;
                 graphics.DrawLine(scale, x, baseline, x, baseline - bar);
@@ -138,9 +158,16 @@ public static class TracePdf
                 graphics.DrawLine(scale, x - 3, baseline - bar, x + 3, baseline - bar);
             }
 
-            if (strips.Count > 0)
+            var lastEeg = -1;
+            for (var i = 0; i < strips.Count; i++)
             {
-                var last = top + (strips.Count - 1) * pitch + pitch / 2;
+                if (!strips[i].Clip)
+                    lastEeg = i;
+            }
+
+            if (lastEeg >= 0)
+            {
+                var last = top + lastEeg * pitch + pitch / 2;
                 graphics.DrawString($"{caliperUv:0} мкВ", label, XBrushes.Black, left + width - 34, last + 11);
             }
 

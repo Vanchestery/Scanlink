@@ -600,12 +600,18 @@ export function beginDraft(canvas, frame) {
     draft = { buffer, ctx, size, frame: draftFrame };
 }
 
-export function draftChannel(index, lower, upper) {
+export function draftChannel(index, lower, upper, unitsPerMm, clip, color) {
     if (!draft) {
         return;
     }
 
-    const channel = { lower, upper };
+    const channel = {
+        lower,
+        upper,
+        unitsPerMm: Number(unitsPerMm) || 0,
+        clip: Boolean(clip),
+        color: color ? String(color) : "",
+    };
     draft.frame.channels[index] = channel;
     drawTrace(draft.ctx, draft.size, draft.frame, channel, index);
 }
@@ -825,43 +831,43 @@ function drawTrace(ctx, size, frame, channel, index) {
 
     const { width, pitch } = size;
     const baseline = index * pitch + pitch / 2;
-    const pxPerUv = frame.pxPerMm / frame.uvPerMm;
+    const units = channel.unitsPerMm > 0 ? channel.unitsPerMm : frame.uvPerMm;
+    const pxPerUv = frame.pxPerMm / units;
     const lower = channel.lower;
     const upper = channel.upper;
+    if (channel.clip) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, index * pitch, width, pitch);
+        ctx.clip();
+    }
     ctx.beginPath();
-    ctx.strokeStyle = "#1e3a8a";
+    ctx.strokeStyle = channel.color || "#1e3a8a";
     ctx.lineWidth = 1;
-    ctx.lineCap = "butt";
-    ctx.lineJoin = "bevel";
-    const hair = 1 / (size.dpr || 1);
-    let prevTop = null;
-    let prevBottom = null;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    let previous = null;
     for (let x = 0; x < lower.length; x++) {
         const lo = lower[x];
         const hi = upper[x];
         if (lo === null || hi === null || Number.isNaN(lo) || Number.isNaN(hi)) {
-            prevTop = null;
-            prevBottom = null;
+            previous = null;
             continue;
         }
 
-        const yTop = baseline - hi * pxPerUv;
-        const yBottom = baseline - lo * pxPerUv;
-        const y0 = Math.min(yTop, yBottom);
-        const y1 = Math.max(y0 + hair, Math.max(yTop, yBottom));
+        const mid = baseline - ((lo + hi) / 2) * pxPerUv;
         const pixel = x + 0.5;
-        ctx.moveTo(pixel, y0);
-        ctx.lineTo(pixel, y1);
-        if (prevTop !== null && (y0 > prevBottom || y1 < prevTop)) {
-            const from = y0 > prevBottom ? prevBottom : prevTop;
-            const to = y0 > prevBottom ? y0 : y1;
-            ctx.moveTo(pixel - 1, from);
-            ctx.lineTo(pixel, to);
+        if (previous === null) {
+            ctx.moveTo(pixel, mid);
+        } else {
+            ctx.lineTo(pixel, mid);
         }
-        prevTop = y0;
-        prevBottom = y1;
+        previous = mid;
     }
     ctx.stroke();
+    if (channel.clip) {
+        ctx.restore();
+    }
 }
 
 function numberOf(frame, camel, pascal) {
@@ -916,7 +922,12 @@ function drawCalipers(ctx, size, frame) {
     ctx.font = "11px Segoe UI, sans-serif";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
+    let lastEeg = -1;
     for (let index = 0; index < count; index++) {
+        if (frame.channels && frame.channels[index] && frame.channels[index].clip) {
+            continue;
+        }
+        lastEeg = index;
         const baseline = index * pitch + pitch / 2;
         ctx.beginPath();
         ctx.moveTo(x, baseline);
@@ -928,8 +939,10 @@ function drawCalipers(ctx, size, frame) {
         ctx.stroke();
     }
 
-    const last = (count - 1) * pitch + pitch / 2;
-    ctx.fillText(Math.round(uv) + " мкВ", x - 8, last);
+    const last = (lastEeg < 0 ? count - 1 : lastEeg) * pitch + pitch / 2;
+    if (lastEeg >= 0) {
+        ctx.fillText(Math.round(uv) + " мкВ", x - 8, last);
+    }
     const second = frame.pxPerMm * (frame.mmPerSec || 30);
     const y = count * pitch - 8;
     ctx.beginPath();
@@ -1284,11 +1297,7 @@ export function drawRuler(canvas, frame) {
     drawRulerProbes(ctx, width, height, frame);
 
     const seconds = frame.visibleSeconds;
-    const step = seconds > 40 ? 5 : 1;
-    ctx.font = "11px Segoe UI, sans-serif";
-    ctx.fillStyle = "#3d4a5c";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
+    const step = scaleStep(seconds, width);
     ctx.strokeStyle = "#d9cba8";
     ctx.beginPath();
     for (let t = Math.ceil(frame.startSeconds / step) * step; t <= frame.startSeconds + seconds + 1e-6; t += step) {
@@ -1298,9 +1307,6 @@ export function drawRuler(canvas, frame) {
         }
         ctx.moveTo(Math.round(x) + 0.5, 0);
         ctx.lineTo(Math.round(x) + 0.5, 6);
-        if (x >= 16 && x <= width - 16) {
-            ctx.fillText(formatTime(t), x, 14);
-        }
     }
     ctx.stroke();
     drawSheetMark(ctx, width, height, frame);
@@ -1462,11 +1468,20 @@ function watchStudyTip(input, duration) {
     input.addEventListener("mouseleave", () => showProbeTip("", 0, 0));
 }
 
-function formatTime(seconds) {
-    const whole = Math.max(0, Math.round(seconds));
-    const minutes = Math.floor(whole / 60);
-    const rest = whole % 60;
-    return minutes + ":" + String(rest).padStart(2, "0");
+function scaleStep(seconds, width) {
+    if (!(seconds > 0)) {
+        return 1;
+    }
+
+    const room = width / seconds;
+    const steps = [1, 5, 10, 30, 60];
+    for (let index = 0; index < steps.length; index++) {
+        if (steps[index] * room >= 72) {
+            return steps[index];
+        }
+    }
+
+    return 60;
 }
 
 const templateKey = "scanlink.protocol-templates";
