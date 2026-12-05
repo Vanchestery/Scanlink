@@ -23,6 +23,10 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.5h8.5L18 9v9.5H6z" /><path d="M8.5 12h5M8.5 15h3.5" /></svg>
                     Подпись
                 </button>
+                <button type="button" class="button ghost tool @(aeegOn ? "on" : null)" @onclick="ToggleAeeg" disabled="@NoWaves" aria-pressed="@aeegOn" title="Посчитать аЭЭГ и вывести кнопку на шкалу времени">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9c2 5 3.2 5 4.6 0s2.6-5 4.4 0 2.4 5 4.4 0 2.6-5 4.6 0" /><path d="M3 15c2 3 3.2 3 4.6 0s2.6-3 4.4 0 2.4 3 4.4 0 2.6-3 4.6 0" /></svg>
+                    аЭЭГ
+                </button>
                 <button type="button" class="button ghost tool @(amplitudeOn ? "on" : null)" @onclick="ToggleAmplitude" disabled="@NoWaves" aria-pressed="@amplitudeOn" title="@(amplitudeOn ? "Убрать частоту и амплитуду на волне" : "Показывать частоту и амплитуду на волне")">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 14.5c2.2-6 3.4-6 4.8 0s2.4 6 4.6 0 2.6-6 4.8 0 2.4 6 2.8 0" /></svg>
                     Амплитуда
@@ -201,7 +205,7 @@
                         {
                             <div class="label @(IsPoly(lead) ? "poly" : null)" style="@LabelStyle" title="@LeadTitle(lead)">
                                 <span>@lead.Label.Trim()</span>
-                                @if (pitchPx >= 28 && PulseText(lead) is string pulse)
+                                @if (pitchPx >= 20 && PulseText(lead) is string pulse)
                                 {
                                     <span class="poly-readout">@pulse</span>
                                 }
@@ -228,6 +232,10 @@
             }
         </div>
         <div class="busy" aria-hidden="true"><div class="chip"><i></i><span>Считаю ленту</span></div></div>
+        @if (aeegNote is not null)
+        {
+            <div class="aeeg-note no-print" role="status">@aeegNote</div>
+        }
         @if (conclusionOpen)
         {
             <div class="conclusion-layer no-print">
@@ -331,6 +339,26 @@
                 <div class="wave-tip no-print" style="@($"left:{waveTipX.ToString("0", System.Globalization.CultureInfo.InvariantCulture)}px;top:{waveTipY.ToString("0", System.Globalization.CultureInfo.InvariantCulture)}px")">@waveTip</div>
             }
             <footer class="timebar" @ref="timebar">
+                @if (AeegReady)
+                {
+                    <div class="aeeg-strip no-print @(AeegVisible ? "shown" : null)" @onpointerenter="AeegEnter" @onpointerleave="AeegLeave">
+                        <div class="aeeg-name" title="Середина размаха по каналам ЭЭГ, полоса 2–15 Гц">аЭЭГ</div>
+                        <div class="aeeg-paper" @ref="aeegPaper">
+                            <canvas class="aeeg" @ref="aeegCanvas" @onpointerdown="MarkAeeg"></canvas>
+                            <div class="aeeg-window" style="@AeegWindowStyle"></div>
+                            <div class="aeeg-clock">
+                                <div class="time-labels">
+                                    @foreach (var mark in AeegTimeMarks)
+                                    {
+                                        <span style="left:@mark.Left">@mark.Text</span>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <button type="button" class="aeeg-call no-print @(aeegPinned ? "on" : null)" @onclick="ToggleAeegPin" @onpointerenter="AeegEnter" @onpointerleave="AeegLeave"
+                            aria-pressed="@aeegPinned" title="@(aeegPinned ? "Свернуть аЭЭГ" : "Наведите, чтобы посмотреть аЭЭГ. Нажмите, чтобы закрепить")">аЭЭГ</button>
+                }
                 <div class="time-gap">
                     <button type="button" class="tape-play no-print @(playing ? "is-playing" : null)" @onclick="TogglePlayback" disabled="@NoWaves" aria-label="@(playing ? "Пауза" : "Воспроизвести")">
                         <svg class="when-paused" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5v11l9-5.5z" /></svg>

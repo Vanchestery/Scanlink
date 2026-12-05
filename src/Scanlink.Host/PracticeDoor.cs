@@ -155,6 +155,31 @@ public sealed class PracticeDoor
         return studies.Conclude(id, text, now, charge);
     }
 
+    public SiteDesk Desk(bool telegramToken, bool telegramChat, DateTimeOffset now)
+    {
+        var census = studies.Census();
+        return new SiteDesk(
+            census.Studies,
+            census.Waiting,
+            census.Concluded,
+            census.PrivateStudies,
+            census.OrganizationStudies,
+            census.Bytes,
+            telegramToken,
+            telegramChat,
+            store.Accounts(),
+            store.Invites(now),
+            Organizations());
+    }
+
+    public IReadOnlyList<AccountLine> Accounts() => store.Accounts();
+
+    public IReadOnlyList<InviteLine> Invites(DateTimeOffset now) => store.Invites(now);
+
+    public int RevokeInvites(DateTimeOffset now) => store.RevokeInvites(now);
+
+    public bool RemoveAccount(string login, DateTimeOffset now) => store.RemoveAccount(login, now);
+
     public IReadOnlyList<OrganizationAccount> Organizations()
     {
         var list = new List<OrganizationAccount>();

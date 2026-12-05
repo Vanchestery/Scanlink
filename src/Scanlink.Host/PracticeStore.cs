@@ -20,6 +20,23 @@ public sealed record SenderPrice(string Login, string Name, int Routine, int Day
 
 public sealed record OrganizationAccount(string Login, string Name, int Debt, int Routine, int Day, int Night, int Full, bool Confirmed = false);
 
+public sealed record AccountLine(string Login, string Name, string Role);
+
+public sealed record InviteLine(string Role, DateTimeOffset Expires);
+
+public sealed record SiteDesk(
+    int Studies,
+    int Waiting,
+    int Concluded,
+    int PrivateStudies,
+    int OrganizationStudies,
+    long Bytes,
+    bool TelegramToken,
+    bool TelegramChat,
+    IReadOnlyList<AccountLine> Accounts,
+    IReadOnlyList<InviteLine> Invites,
+    IReadOnlyList<OrganizationAccount> Organizations);
+
 /// <summary>
 /// Приглашённые врачи и одноразовые ссылки. Пароль на диск пишется только как хеш.
 /// Файл лежит вне репозитория.
@@ -320,6 +337,59 @@ public sealed class PracticeStore
                 return false;
             found.Payments ??= [];
             found.Payments.Add(new Payment { Rubles = rubles, At = now });
+            Save(now);
+            return true;
+        }
+    }
+
+    public IReadOnlyList<AccountLine> Accounts()
+    {
+        lock (gate)
+        {
+            return state.Readers
+                .OrderBy(reader => reader.Login, StringComparer.Ordinal)
+                .Select(reader => new AccountLine(reader.Login, reader.Name, DoorAccounts.RoleName(reader.Role)))
+                .ToArray();
+        }
+    }
+
+    public IReadOnlyList<InviteLine> Invites(DateTimeOffset now)
+    {
+        lock (gate)
+        {
+            return state.Invites
+                .Where(invite => !invite.Used && invite.Expires > now)
+                .OrderBy(invite => invite.Expires)
+                .Select(invite => new InviteLine(DoorAccounts.RoleName(invite.Role), invite.Expires))
+                .ToArray();
+        }
+    }
+
+    public int RevokeInvites(DateTimeOffset now)
+    {
+        lock (gate)
+        {
+            var open = state.Invites.Count(invite => !invite.Used && invite.Expires > now);
+            if (open == 0)
+                return 0;
+            state.Invites.RemoveAll(invite => !invite.Used && invite.Expires > now);
+            Save(now);
+            return open;
+        }
+    }
+
+    public bool RemoveAccount(string login, DateTimeOffset now)
+    {
+        var clean = login.Trim();
+        if (!LoginOk(clean))
+            return false;
+
+        lock (gate)
+        {
+            var found = Find(clean);
+            if (found is null)
+                return false;
+            state.Readers.Remove(found);
             Save(now);
             return true;
         }

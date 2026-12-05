@@ -71,6 +71,9 @@ public partial class Viewer : ComponentBase
     private ElementReference timebar;
     private ElementReference rulerCanvas;
     private ElementReference studyScale;
+    private ElementReference aeegPaper;
+    private ElementReference aeegCanvas;
+    private const int AeegBandPx = 108;
     private ElementReference videoPanel;
     private bool videoOpen;
     private bool videoAsk;
@@ -84,6 +87,22 @@ public partial class Viewer : ComponentBase
     private const int AlignEnd = 1;
     private const int AlignMiddle = 2;
     private bool playing;
+    private bool aeegOn;
+    private bool aeegBusy;
+    private int aeegTicket;
+    private List<AeegSeries>? aeegSeries;
+    private int aeegVersion;
+    private bool aeegPinned;
+    private bool aeegHover;
+    private int aeegHoverTicket;
+    private string? aeegNote;
+    private int aeegNoteTicket;
+    private string aeegPainted = "";
+    private bool aeegPaintPending;
+
+    private bool AeegReady => aeegOn && aeegSeries is { Count: > 0 };
+
+    private bool AeegVisible => aeegPinned || aeegHover;
     private int playGeneration;
     private double playOriginEeg;
     private long playOriginMs;
@@ -264,6 +283,25 @@ public partial class Viewer : ComponentBase
             ? ""
             : $"{FormatClock(viewStart)} – {FormatClock(viewStart + VisibleSeconds)} / {FormatClock(recording.RecordedSpanSeconds)}";
 
+    private string AeegWindowStyle
+    {
+        get
+        {
+            if (recording is null || recording.RecordedSpanSeconds <= 0)
+                return "display:none";
+            var span = recording.RecordedSpanSeconds;
+            var left = viewStart / span * 100;
+            var width = VisibleSeconds / span * 100;
+            return $"left:{left.ToString("0.####", invariant)}%;width:{width.ToString("0.####", invariant)}%";
+        }
+    }
+
+    private IReadOnlyList<EdfSignal> AeegSignals =>
+        Waves
+            .Where(signal => !PolyLead.IsNamed(signal.Label) && AmplitudeIntegrated.BandFits(signal.SampleRateHz!.Value))
+            .Where(signal => !hiddenChannels.Contains("s" + signal.Index))
+            .ToArray();
+
     private string PrintSummary
     {
         get
@@ -285,7 +323,7 @@ public partial class Viewer : ComponentBase
     {
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=21");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=25");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
         }
@@ -297,6 +335,11 @@ public partial class Viewer : ComponentBase
         {
             watchedPaperId = paper.Id;
             await module.InvokeVoidAsync("watch", string.IsNullOrEmpty(stage.Id) ? paper : stage, resizeRef);
+        }
+        if (aeegPaintPending && !redrawQueued)
+        {
+            aeegPaintPending = false;
+            await PaintAeeg();
         }
         if (!redrawQueued)
             return;
@@ -1444,6 +1487,8 @@ public partial class Viewer : ComponentBase
         if (module is not null && recording is not null)
             _ = module.InvokeVoidAsync("seekVideo", Clamp(viewStart));
         await EnsureStrip(quiet);
+        if (AeegReady)
+            await PaintAeeg();
     }
 
     private async Task FollowView()
@@ -1683,6 +1728,15 @@ public partial class Viewer : ComponentBase
         hiddenChannels.Clear();
         polyUnits.Clear();
         polySwing.Clear();
+        aeegSeries = null;
+        aeegVersion++;
+        aeegTicket++;
+        aeegOn = false;
+        aeegBusy = false;
+        aeegPinned = false;
+        aeegHover = false;
+        aeegPainted = "";
+        aeegNote = null;
         gainHeld = false;
         cachedReach = -1;
         uvPerMm = 7;
@@ -1706,7 +1760,7 @@ public partial class Viewer : ComponentBase
         if (IsPoly(lead))
             PolyVoltage.ToMicrovolts(samples, VoltageFactor(lead));
 
-        if (PolyLead.CountsPulse(lead.Label))
+        if (PolyLead.RoundsForDisplay(lead.Label))
             DisplayFilterEngine.Apply(samples, lead.SampleRateHz, new DisplayFilter(null, PolyLead.PulseDisplayLowPassHz, null));
         else if (!IsPoly(lead) && (filter.HighPassHz is not null || filter.LowPassHz is not null || filter.NotchHz is not null))
             DisplayFilterEngine.Apply(samples, lead.SampleRateHz, filter);
@@ -1799,9 +1853,34 @@ public partial class Viewer : ComponentBase
             var start = viewStart;
             var first = Math.Ceiling(start / step - 1e-9) * step;
             var edge = 36d / paperWidth;
+            var rightEdge = (AeegReady ? 96d : 36d) / paperWidth;
             for (var t = first; t <= start + seconds + 1e-6; t += step)
             {
                 var ratio = (t - start) / seconds;
+                if (ratio < edge || ratio > 1 - rightEdge)
+                    continue;
+
+                yield return new TimeMark(FormatScaleClock(t), (ratio * 100).ToString("0.####", invariant) + "%");
+            }
+        }
+    }
+
+    private IEnumerable<TimeMark> AeegTimeMarks
+    {
+        get
+        {
+            if (recording is null || paperWidth < 40)
+                yield break;
+
+            var seconds = recording.RecordedSpanSeconds;
+            if (seconds <= 0.05)
+                yield break;
+
+            var step = ScaleStep(seconds, paperWidth);
+            var edge = 36d / paperWidth;
+            for (var t = 0d; t <= seconds + 1e-6; t += step)
+            {
+                var ratio = t / seconds;
                 if (ratio < edge || ratio > 1 - edge)
                     continue;
 
@@ -1813,13 +1892,13 @@ public partial class Viewer : ComponentBase
     private static double ScaleStep(double seconds, double width)
     {
         var room = width / seconds;
-        foreach (var step in new[] { 1d, 5, 10, 30, 60 })
+        foreach (var step in new[] { 1d, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 21600 })
         {
             if (step * room >= 72)
                 return step;
         }
 
-        return 60;
+        return 21600;
     }
 
     private static string FormatScaleClock(double seconds)
@@ -2253,7 +2332,9 @@ public partial class Viewer : ComponentBase
             return null;
 
         var samples = recording.ReadPhysical(lead.Grid1, viewStart, seconds).Samples;
-        var bpm = PulseRate.BeatsPerMinute(samples, lead.SampleRateHz);
+        var bpm = PolyLead.IsEcg(lead.Label)
+            ? PulseRate.FromEcg(samples, lead.SampleRateHz)
+            : PulseRate.BeatsPerMinute(samples, lead.SampleRateHz);
         return bpm is int rate ? rate.ToString(russian) + " уд/мин" : null;
     }
 
@@ -2310,7 +2391,7 @@ public partial class Viewer : ComponentBase
 
         var samples = recording.ReadPhysical(lead.Grid1, start, seconds).Samples;
         PolyVoltage.ToMicrovolts(samples, VoltageFactor(lead));
-        if (PolyLead.CountsPulse(lead.Label))
+        if (PolyLead.RoundsForDisplay(lead.Label))
             DisplayFilterEngine.Apply(samples, lead.SampleRateHz, new DisplayFilter(null, PolyLead.PulseDisplayLowPassHz, null));
 
         return PolyScale.Swing(samples);
@@ -2349,5 +2430,258 @@ public partial class Viewer : ComponentBase
             ? null
             : recording.Signals[lead.Grid1];
 
+    private async Task ToggleAeeg()
+    {
+        if (aeegBusy)
+            return;
+
+        if (aeegOn)
+        {
+            aeegOn = false;
+            aeegPinned = false;
+            aeegHover = false;
+            aeegPainted = "";
+            return;
+        }
+
+        if (AeegSignals.Count == 0)
+        {
+            ShowAeegNote("Для аЭЭГ нет каналов ЭЭГ. Нужна частота дискретизации выше полосы 2–15 Гц.");
+            return;
+        }
+
+        aeegOn = true;
+        if (aeegSeries is null)
+        {
+            ShowAeegNote("Выполняется подсчёт сигнала аЭЭГ. Это займёт время.", 0);
+            await ComputeAeeg();
+            if (!aeegOn || aeegSeries is not { Count: > 0 })
+                return;
+        }
+
+        ShowAeegNote("Сигнал аЭЭГ посчитан. Чтобы его вызвать, воспользуйтесь кнопкой внизу.");
+        aeegPainted = "";
+        aeegPaintPending = true;
+    }
+
+    private void ToggleAeegPin()
+    {
+        aeegPinned = !aeegPinned;
+        aeegHoverTicket++;
+        aeegHover = false;
+    }
+
+    private void AeegEnter()
+    {
+        aeegHoverTicket++;
+        aeegHover = true;
+    }
+
+    private async Task AeegLeave()
+    {
+        var ticket = ++aeegHoverTicket;
+        await Task.Delay(220);
+        if (ticket == aeegHoverTicket)
+            aeegHover = false;
+    }
+
+    private void ShowAeegNote(string text, int milliseconds = 5000)
+    {
+        var ticket = ++aeegNoteTicket;
+        aeegNote = text;
+        StateHasChanged();
+        if (milliseconds <= 0)
+            return;
+
+        _ = HideAeegNote(ticket, milliseconds);
+    }
+
+    private async Task HideAeegNote(int ticket, int milliseconds)
+    {
+        await Task.Delay(milliseconds);
+        if (ticket != aeegNoteTicket)
+            return;
+        aeegNote = null;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task MarkAeeg(PointerEventArgs args)
+    {
+        if (recording is null || module is null || string.IsNullOrEmpty(aeegPaper.Id))
+            return;
+
+        var span = recording.RecordedSpanSeconds;
+        var width = await module.InvokeAsync<int>("width", aeegPaper);
+        if (span <= 0 || width < 1)
+            return;
+
+        var time = Math.Clamp(args.OffsetX / width * span, 0, Math.Max(0, span - 0.001));
+        viewStart = Clamp(time - VisibleSeconds / 2);
+        _ = module.InvokeVoidAsync("seekVideo", viewStart);
+        redrawQueued = true;
+    }
+
+    private async Task ComputeAeeg()
+    {
+        var ticket = ++aeegTicket;
+        var source = recording;
+        if (source is null)
+            return;
+
+        aeegBusy = true;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            await SetBusy(true);
+            await LetPaint();
+            var list = new List<AeegSeries>();
+            foreach (var signal in source.Signals)
+            {
+                if (ticket != aeegTicket || recording != source)
+                    return;
+                if (signal.IsAnnotation || signal.SampleRateHz is not double rate || rate <= 0)
+                    continue;
+                if (PolyLead.IsNamed(signal.Label) || !AmplitudeIntegrated.BandFits(rate))
+                    continue;
+
+                var bins = AmplitudeIntegrated.MeasureChunks(
+                    source.RecordedSpanSeconds,
+                    rate,
+                    (start, seconds) => source.ReadPhysical(signal.Index, start, seconds).Samples);
+                list.Add(new AeegSeries(signal.Index, signal.Label.Trim(), bins));
+                await LetPaint();
+            }
+
+            if (ticket == aeegTicket && ReferenceEquals(recording, source))
+            {
+                aeegSeries = list;
+                aeegVersion++;
+            }
+        }
+        catch (Exception)
+        {
+            if (ticket == aeegTicket)
+            {
+                aeegOn = false;
+                aeegSeries = null;
+                ShowAeegNote("аЭЭГ не посчиталась.");
+            }
+        }
+        finally
+        {
+            if (ticket == aeegTicket)
+            {
+                aeegBusy = false;
+                await SetBusy(false);
+            }
+        }
+    }
+
+    private async Task LetPaint()
+    {
+        if (module is null)
+            await Task.Yield();
+        else
+            await module.InvokeVoidAsync("letPaint");
+    }
+
+    private async Task PaintAeeg()
+    {
+        if (!AeegReady || module is null || recording is null || aeegSeries is null || string.IsNullOrEmpty(aeegCanvas.Id) || string.IsNullOrEmpty(aeegPaper.Id))
+            return;
+
+        var rows = aeegSeries
+            .Where(row => !hiddenChannels.Contains("s" + row.Index))
+            .ToArray();
+        if (rows.Length == 0)
+            return;
+
+        var span = recording.RecordedSpanSeconds;
+        if (span <= 0)
+            return;
+
+        var width = await module.InvokeAsync<int>("width", aeegPaper);
+        if (width < 40)
+            return;
+
+        var key = $"{aeegVersion}|{width}|{string.Join(",", rows.Select(row => row.Index))}|{probeMarks.Length}";
+        if (key == aeegPainted)
+            return;
+        aeegPainted = key;
+
+        var columns = width;
+        var common = AmplitudeIntegrated.Common(rows.Select(row => row.Bins).ToArray());
+        var scale = AmplitudeIntegrated.Fit(common);
+        var lowerUv = new double[columns];
+        var upperUv = new double[columns];
+        AmplitudeIntegrated.Columns(common, lowerUv, upperUv);
+        var lower = new double[columns];
+        var upper = new double[columns];
+        for (var x = 0; x < columns; x++)
+        {
+            if (double.IsNaN(lowerUv[x]) || double.IsNaN(upperUv[x]))
+            {
+                lower[x] = -1;
+                upper[x] = -1;
+            }
+            else
+            {
+                lower[x] = AmplitudeIntegrated.Place(lowerUv[x], scale);
+                upper[x] = AmplitudeIntegrated.Place(upperUv[x], scale);
+            }
+        }
+
+        var channels = new[] { new IntegratedBand { Lower = lower, Upper = upper } };
+
+        var marks = AmplitudeIntegrated.MarkMicrovolts
+            .Where(mark => mark >= scale.Floor && mark <= scale.Ceiling)
+            .ToArray();
+        var frame = new IntegratedFrame
+        {
+            PitchPx = AeegBandPx,
+            Count = 1,
+            TraceHeight = AeegBandPx,
+            StartSeconds = 0,
+            VisibleSeconds = span,
+            HasCursor = false,
+            CursorSeconds = 0,
+            MarkPlace = marks.Select(mark => AmplitudeIntegrated.Place(mark, scale)).ToArray(),
+            MarkText = marks.Select(value => value.ToString("0", invariant)).ToArray(),
+            Channels = channels,
+            Probes = probeMarks,
+            ProbeLanePx = ProbeLanePx,
+        };
+        await module.InvokeVoidAsync("drawIntegrated", aeegCanvas, frame);
+    }
+
     private readonly record struct TraceLead(string Key, string Label, double SampleRateHz, int Grid1, int Grid2);
+
+    private sealed class AeegSeries(int index, string label, BandSample[] bins)
+    {
+        public int Index { get; } = index;
+        public string Label { get; } = label;
+        public BandSample[] Bins { get; } = bins;
+    }
+
+    private sealed class IntegratedFrame
+    {
+        public double PitchPx { get; set; }
+        public int Count { get; set; }
+        public double TraceHeight { get; set; }
+        public double StartSeconds { get; set; }
+        public double VisibleSeconds { get; set; }
+        public bool HasCursor { get; set; }
+        public double CursorSeconds { get; set; }
+        public double[] MarkPlace { get; set; } = [];
+        public string[] MarkText { get; set; } = [];
+        public IntegratedBand[] Channels { get; set; } = [];
+        public ProbeSpan[] Probes { get; set; } = [];
+        public int ProbeLanePx { get; set; }
+    }
+
+    private sealed class IntegratedBand
+    {
+        public double[] Lower { get; set; } = [];
+        public double[] Upper { get; set; } = [];
+    }
 }

@@ -30,11 +30,33 @@ public class PolyLeadTests
     }
 
     [Fact]
-    public void Pulse_is_counted_for_saturation_not_for_ecg()
+    public void Pulse_is_counted_for_saturation_and_for_ecg()
     {
         Assert.True(PolyLead.CountsPulse("SpO2"));
-        Assert.False(PolyLead.CountsPulse("ECG"));
-        Assert.False(PolyLead.CountsPulse("D1"));
+        Assert.True(PolyLead.CountsPulse("ECG"));
+        Assert.True(PolyLead.CountsPulse("ЭКГ"));
+        Assert.True(PolyLead.CountsPulse("D1"));
+        Assert.False(PolyLead.CountsPulse("EMG"));
+        Assert.False(PolyLead.CountsPulse("R1"));
+        Assert.True(PolyLead.RoundsForDisplay("SpO2"));
+        Assert.False(PolyLead.RoundsForDisplay("D1"));
+        Assert.True(PolyLead.IsEcg("D1"));
+        Assert.False(PolyLead.IsEcg("SpO2"));
+    }
+
+    [Fact]
+    public void Ecg_spikes_once_a_second_are_sixty_beats()
+    {
+        var samples = new double[500 * 10];
+        for (var beat = 0; beat < 10; beat++)
+        {
+            var center = beat * 500 + 40;
+            samples[center] = 200;
+            samples[center + 1] = 900;
+            samples[center + 2] = -150;
+        }
+
+        Assert.Equal(60, PulseRate.FromEcg(samples, 500));
     }
 
     [Fact]
@@ -56,7 +78,20 @@ public class PolyLeadTests
 
         DisplayFilterEngine.Apply(samples, 50, new DisplayFilter(null, PolyLead.PulseDisplayLowPassHz, null));
 
-        Assert.True(Math.Abs(samples[100] - samples[99]) < 1.2);
+        int? from = null;
+        int? to = null;
+        var steepest = 0d;
+        for (var i = 1; i < samples.Length; i++)
+        {
+            steepest = Math.Max(steepest, Math.Abs(samples[i] - samples[i - 1]));
+            if (from is null && samples[i] > -0.6)
+                from = i;
+            if (to is null && samples[i] > 0.6)
+                to = i;
+        }
+
+        Assert.True(from is int start && to is int end && end - start >= 6);
+        Assert.True(steepest < 0.45);
     }
 
     [Fact]

@@ -21,21 +21,41 @@ public static partial class PolyLead
     }
 
     /// <summary>
-    /// Срез только для рисунка пульсовой волны. В файле она часто ступенька между двумя краями,
-    /// и без среза на ленте прямые полки. Частоту ударов считают по сырым отсчётам, не по этой кривой.
+    /// Срез только для рисунка пульсовой волны. В файле она часто ступенька между двумя краями.
+    /// 2,5 Гц растягивает подъём на заметную долю удара, иначе на ленте остаётся обрыв.
+    /// Частоту ударов считают по сырым отсчётам, не по этой кривой.
     /// </summary>
-    public const double PulseDisplayLowPassHz = 8;
+    public const double PulseDisplayLowPassHz = 2.5;
 
-    /// <summary>По этой кривой считают частоту ударов: пульсовая волна, не ЭКГ и не ЭМГ.</summary>
+    /// <summary>По этой кривой считают частоту ударов: пульсовая волна или ЭКГ, не ЭМГ.</summary>
     public static bool CountsPulse(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label))
+            return false;
+        var name = label.Trim();
+        return Pulse().IsMatch(name) || Ecg().IsMatch(name);
+    }
+
+    /// <summary>Сглаживать для рисунка только ступеньку пульса. Зубец ЭКГ от этого среза расползается.</summary>
+    public static bool RoundsForDisplay(string? label)
     {
         if (string.IsNullOrWhiteSpace(label))
             return false;
         return Pulse().IsMatch(label.Trim());
     }
 
+    public static bool IsEcg(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label))
+            return false;
+        return Ecg().IsMatch(label.Trim());
+    }
+
     [GeneratedRegex(@"spo2|sao2|spo₂|pleth|ppg|pulse|пульс", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Pulse();
+
+    [GeneratedRegex(@"ecg|ekg|экг|(^|[^0-9A-Za-zА-Яа-яЁё])D[1-8](?![0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Ecg();
 
     [GeneratedRegex(@"spo2|sao2|spo₂|pleth|ppg|pulse|пульс|ecg|ekg|экг|emg|эмг|resp|дыхание", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Name();
@@ -248,6 +268,86 @@ public static class PulseRate
         var intervals = new double[rising.Count - 1];
         for (var i = 1; i < rising.Count; i++)
             intervals[i - 1] = (rising[i] - rising[i - 1]) / sampleRateHz;
+        Array.Sort(intervals);
+        var median = intervals[intervals.Length / 2];
+        if (median is < 0.25 or > 3)
+            return null;
+
+        var bpm = (int)Math.Round(60 / median, MidpointRounding.AwayFromZero);
+        return bpm is >= 20 and <= 240 ? bpm : null;
+    }
+
+    /// <summary>
+    /// Частота по зубцам ЭКГ. Порог берётся не от самого высокого всплеска,
+    /// а от крутизны типичного комплекса, иначе один артефакт прячет остальные удары.
+    /// </summary>
+    public static int? FromEcg(ReadOnlySpan<double> samples, double sampleRateHz)
+    {
+        if (samples.Length < 8 || sampleRateHz < 1)
+            return null;
+
+        var slope = new double[samples.Length];
+        for (var i = 1; i < samples.Length; i++)
+        {
+            if (double.IsNaN(samples[i]) || double.IsNaN(samples[i - 1]))
+                continue;
+            var step = samples[i] - samples[i - 1];
+            slope[i] = step * step;
+        }
+
+        var window = Math.Max(1, (int)Math.Round(sampleRateHz * 0.08, MidpointRounding.AwayFromZero));
+        var energy = new double[samples.Length];
+        double acc = 0;
+        for (var i = 0; i < slope.Length; i++)
+        {
+            acc += slope[i];
+            if (i >= window)
+                acc -= slope[i - window];
+            energy[i] = acc / window;
+        }
+
+        var levels = new List<double>(energy.Length);
+        foreach (var value in energy)
+        {
+            if (value > 0)
+                levels.Add(value);
+        }
+
+        if (levels.Count < 8)
+            return null;
+        levels.Sort();
+        var gate = levels[(int)(levels.Count * 0.97)] * 0.35;
+        if (gate <= 0)
+            return null;
+
+        var minGap = Math.Max(1, (int)Math.Round(sampleRateHz * 0.25, MidpointRounding.AwayFromZero));
+        var beats = new List<int>();
+        var above = false;
+        var last = -minGap;
+        for (var i = 1; i < energy.Length - 1; i++)
+        {
+            if (energy[i] < gate)
+            {
+                above = false;
+                continue;
+            }
+
+            if (above || i - last < minGap)
+                continue;
+            if (energy[i] >= energy[i - 1] && energy[i] >= energy[i + 1])
+            {
+                beats.Add(i);
+                last = i;
+                above = true;
+            }
+        }
+
+        if (beats.Count < 3)
+            return null;
+
+        var intervals = new double[beats.Count - 1];
+        for (var i = 1; i < beats.Count; i++)
+            intervals[i - 1] = (beats[i] - beats[i - 1]) / sampleRateHz;
         Array.Sort(intervals);
         var median = intervals[intervals.Length / 2];
         if (median is < 0.25 or > 3)

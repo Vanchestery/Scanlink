@@ -1,0 +1,226 @@
+@using System.Globalization
+@inject DoorClient Door
+
+<div class="pane">
+    @if (Section == "people")
+    {
+        <h1>Люди</h1>
+        <p class="hint">Входы врача и этой страницы заданы на компьютере, в списке их нет. Паролей здесь нет. Файл запроса после удаления входа остаётся у врача.</p>
+        @if (desk is null)
+        {
+            <p>Список не открылся.</p>
+        }
+        else if (Accounts.Length == 0)
+        {
+            <p>Пока никто не регистрировался и не принимал приглашение.</p>
+        }
+        else
+        {
+            <ul class="people">
+                @foreach (var account in Accounts)
+                {
+                    <li>
+                        <div>
+                            <strong>@account.Login</strong>
+                            <span>@RoleText(account.Role)</span>
+                            @if (!string.IsNullOrWhiteSpace(account.Name))
+                            {
+                                <span>@account.Name</span>
+                            }
+                        </div>
+                        @if (armed == account.Login)
+                        {
+                            <button class="button" type="button" @onclick="() => Remove(account.Login)" disabled="@busy">Да, убрать</button>
+                        }
+                        else
+                        {
+                            <button class="button ghost" type="button" @onclick="() => armed = account.Login" disabled="@busy">Убрать</button>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+        @if (message is not null)
+        {
+            <p class="error">@message</p>
+        }
+
+        <h2>Открытые ссылки</h2>
+        @if (desk is null)
+        {
+            <p>Ссылки не открылись.</p>
+        }
+        else if (Invites.Length == 0)
+        {
+            <p>Открытых ссылок нет. Использованные и просроченные сами сгорают.</p>
+        }
+        else
+        {
+            <ul class="people">
+                @foreach (var invite in Invites)
+                {
+                    <li>
+                        <div>
+                            <strong>@RoleText(invite.Role)</strong>
+                            <span>до @invite.Expires.ToLocalTime().ToString("d MMMM, HH:mm", russian)</span>
+                        </div>
+                    </li>
+                }
+            </ul>
+            <div class="org-actions">
+                <button class="button" type="button" @onclick="Revoke" disabled="@busy">Погасить открытые ссылки</button>
+            </div>
+            <p class="hint">Сами ссылки здесь не показываются. После погашения они перестанут пускать, даже если текст ещё у кого-то в переписке.</p>
+        }
+    }
+    else
+    {
+        <h1>Площадка</h1>
+        <p class="hint">Жизнь сайта. Фамилий, файлов и текстов заключений здесь нет: их смотрит врач у себя.</p>
+        @if (desk is null)
+        {
+            <p>Площадка не открылась.</p>
+        }
+        else
+        {
+            <ul class="life">
+                <li><strong>@desk.Studies</strong><span>запросов</span></li>
+                <li><strong>@desk.Waiting</strong><span>ждут заключения</span></li>
+                <li><strong>@desk.Concluded</strong><span>заключение готово</span></li>
+                <li><strong>@desk.PrivateStudies</strong><span>частные</span></li>
+                <li><strong>@desk.OrganizationStudies</strong><span>от организаций</span></li>
+                <li><strong>@Size(desk.Bytes)</strong><span>файлы на диске</span></li>
+            </ul>
+
+            <h2>Связь</h2>
+            <p>@TelegramText</p>
+
+            <h2>Кто может войти</h2>
+            <ul class="life">
+                <li><strong>@Clients</strong><span>частные клиенты</span></li>
+                <li><strong>@Readers</strong><span>врачи по ссылке</span></li>
+                <li><strong>@Organizations.Length</strong><span>организации</span></li>
+                <li><strong>@Invites.Length</strong><span>открытые ссылки</span></li>
+            </ul>
+
+            <h2>Организации</h2>
+            <p class="hint">Цены и погашение меняет врач в своём кабинете.</p>
+            @if (Organizations.Length == 0)
+            {
+                <p>Организаций нет.</p>
+            }
+            else
+            {
+                <ul class="orgs">
+                    @foreach (var org in Organizations)
+                    {
+                        <li class="org-card">
+                            <div class="org-head">
+                                <h2>@org.Name</h2>
+                                <strong>Задолженность @org.Debt.ToString("N0", russian) ₽</strong>
+                            </div>
+                            @if (!org.Confirmed)
+                            {
+                                <p class="error">Цены ещё не утверждены.</p>
+                            }
+                            <div class="org-sheet">
+                                <div><span>15–39 мин</span><span>@org.Routine ₽</span></div>
+                                <div><span>1–4 ч</span><span>@org.Day ₽</span></div>
+                                <div><span>6–9 ч</span><span>@org.Night ₽</span></div>
+                                <div><span>Сутки</span><span>@org.Full ₽</span></div>
+                            </div>
+                        </li>
+                    }
+                </ul>
+            }
+        }
+    }
+</div>
+
+@code {
+    private static readonly CultureInfo russian = CultureInfo.GetCultureInfo("ru-RU");
+
+    [Parameter]
+    public string Section { get; set; } = "home";
+
+    [Parameter]
+    public int ListToken { get; set; }
+
+    private SiteDesk? desk;
+    private string? armed;
+    private string? message;
+    private bool busy;
+    private int loadedToken = -1;
+
+    private AccountLine[] Accounts => desk?.Accounts ?? [];
+    private InviteLine[] Invites => desk?.Invites ?? [];
+    private OrganizationLine[] Organizations => desk?.Organizations ?? [];
+    private int Clients => Accounts.Count(account => account.Role == "client");
+    private int Readers => Accounts.Count(account => account.Role == "reader");
+
+    private string TelegramText => desk switch
+    {
+        null => "",
+        { TelegramToken: true, TelegramChat: true } => "Бот задан, чат привязан. Оповещения уходят.",
+        { TelegramToken: true } => "Бот задан. Чат появится, когда боту первый раз напишет человек с этого компьютера.",
+        _ => "Бот не задан. Оповещения не уходят.",
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loadedToken == ListToken && desk is not null)
+            return;
+        loadedToken = ListToken;
+        desk = await Door.Desk();
+        armed = null;
+        message = null;
+    }
+
+    private async Task Remove(string login)
+    {
+        busy = true;
+        message = null;
+        var removed = await Door.RemoveAccount(login);
+        busy = false;
+        if (!removed)
+        {
+            message = "Вход не убрался.";
+            return;
+        }
+
+        armed = null;
+        desk = await Door.Desk();
+    }
+
+    private async Task Revoke()
+    {
+        busy = true;
+        message = null;
+        var revoked = await Door.RevokeInvites();
+        busy = false;
+        if (!revoked)
+        {
+            message = "Ссылки не погасились.";
+            return;
+        }
+
+        desk = await Door.Desk();
+    }
+
+    private static string RoleText(string role) => role switch
+    {
+        "client" => "Частный клиент",
+        "sender" => "Организация",
+        "reader" => "Врач на расшифровку",
+        _ => role,
+    };
+
+    private static string Size(long bytes)
+    {
+        if (bytes < 1024)
+            return bytes.ToString(russian) + " Б";
+        if (bytes < 1024 * 1024)
+            return (bytes / 1024d).ToString("0.#", russian) + " КБ";
+        return (bytes / 1024d / 1024d).ToString("0.#", russian) + " МБ";
+    }
+}

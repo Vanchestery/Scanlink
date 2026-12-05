@@ -227,6 +227,29 @@ app.MapPost("/api/studies/{id}/price", (string id, PriceBody body, ClaimsPrincip
     return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
 });
 
+app.MapGet("/api/admin", (ClaimsPrincipal user, PracticeDoor door, TelegramDoor telegram) =>
+{
+    if (NotOperator(user) is IResult denied)
+        return denied;
+    return Results.Ok(door.Desk(telegram.HasToken, telegram.HasChat, DateTimeOffset.UtcNow));
+});
+
+app.MapDelete("/api/admin/accounts/{login}", (string login, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (NotOperator(user) is IResult denied)
+        return denied;
+    return door.RemoveAccount(login, DateTimeOffset.UtcNow)
+        ? Results.NoContent()
+        : Results.NotFound();
+});
+
+app.MapPost("/api/admin/invites/revoke", (ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (NotOperator(user) is IResult denied)
+        return denied;
+    return Results.Ok(new { revoked = door.RevokeInvites(DateTimeOffset.UtcNow) });
+});
+
 app.MapGet("/api/organizations", (ClaimsPrincipal user, PracticeDoor door) =>
 {
     if (RoleOf(user) != DoorRole.Doctor)
@@ -294,6 +317,15 @@ static string ScanlinkDirectory()
     if (string.IsNullOrEmpty(directory))
         directory = Path.GetDirectoryName(PracticeStore.DefaultPath())!;
     return directory;
+}
+
+static IResult? NotOperator(ClaimsPrincipal user)
+{
+    if (user.Identity?.IsAuthenticated != true)
+        return Results.Unauthorized();
+    return RoleOf(user) == DoorRole.Operator
+        ? null
+        : Results.StatusCode(StatusCodes.Status403Forbidden);
 }
 
 static DoorRole? RoleOf(ClaimsPrincipal user)

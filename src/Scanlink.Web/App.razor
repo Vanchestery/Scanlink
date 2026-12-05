@@ -49,6 +49,28 @@ else if (inside && doctor)
         </div>
     </div>
 }
+else if (inside && oper)
+{
+    <div class="shell @(place == "tape" ? "wide" : null)">
+        <SiteBar Who="@Who" SignedIn="true" OnLeave="Leave">
+            <nav class="nav no-print">
+                <button type="button" class="@(place == "home" ? "on" : null)" @onclick="ShowHome">Площадка</button>
+                <button type="button" class="@(place == "people" ? "on" : null)" @onclick="ShowPeople">Люди</button>
+                <button type="button" class="@(place == "tape" ? "on" : null)" @onclick="ShowTape">Лента</button>
+            </nav>
+        </SiteBar>
+        <div class="work">
+            <div class="work-main">
+                <div class="@(place == "tape" ? "fit" : "away")">
+                    <Viewer StudyToken="studyToken" />
+                </div>
+                <div class="@(place == "tape" ? "away" : "fit")">
+                    <AdminDesk Section="@place" ListToken="listToken" />
+                </div>
+            </div>
+        </div>
+    </div>
+}
 else if (inside)
 {
     <div class="shell wide">
@@ -85,6 +107,7 @@ else
     private bool doctor => role == "doctor";
     private bool client => role == "client";
     private bool sender => role == "sender";
+    private bool oper => role == "operator";
     private string Who => string.IsNullOrWhiteSpace(displayName) ? login : displayName;
 
     protected override async Task OnInitializedAsync()
@@ -112,7 +135,7 @@ else
         inviteToken = null;
         authOpen = false;
         authRegister = false;
-        place = "requests";
+        place = oper ? "home" : "requests";
     }
 
     private void OpenAuth()
@@ -134,6 +157,18 @@ else
     }
 
     private void ShowTape() => place = "tape";
+
+    private void ShowHome()
+    {
+        place = "home";
+        listToken++;
+    }
+
+    private void ShowPeople()
+    {
+        place = "people";
+        listToken++;
+    }
 
     private void ShowRequests()
     {

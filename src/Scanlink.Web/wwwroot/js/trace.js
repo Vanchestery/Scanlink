@@ -424,6 +424,10 @@ export function breathe() {
     return new Promise((resolve) => requestAnimationFrame(resolve));
 }
 
+export function letPaint() {
+    return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+}
+
 export function downloadFile(name, bytes) {
     const blob = new Blob([bytes], { type: "application/pdf" });
     const link = document.createElement("a");
@@ -1474,14 +1478,173 @@ function scaleStep(seconds, width) {
     }
 
     const room = width / seconds;
-    const steps = [1, 5, 10, 30, 60];
+    const steps = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 21600];
     for (let index = 0; index < steps.length; index++) {
         if (steps[index] * room >= 72) {
             return steps[index];
         }
     }
 
-    return 60;
+    return 21600;
+}
+
+export function drawIntegrated(canvas, frame) {
+    if (!canvas || !frame) {
+        return;
+    }
+
+    adoptProbes(frame);
+    const size = paperSize(canvas, frame);
+    place(canvas, size);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
+    const width = size.width;
+    const height = size.height;
+    const pitch = size.pitch;
+    const count = size.count;
+    ctx.fillStyle = "#f3edd6";
+    ctx.fillRect(0, 0, width, height);
+
+    const seconds = frame.visibleSeconds;
+    if (seconds > 0) {
+        const step = scaleStep(seconds, width);
+        ctx.strokeStyle = "#e4d9b8";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let t = Math.ceil(frame.startSeconds / step) * step; t <= frame.startSeconds + seconds + 1e-6; t += step) {
+            const x = ((t - frame.startSeconds) / seconds) * width;
+            if (x < 0 || x > width) {
+                continue;
+            }
+            ctx.moveTo(Math.round(x) + 0.5, 0);
+            ctx.lineTo(Math.round(x) + 0.5, height);
+        }
+        ctx.stroke();
+    }
+
+    const places = frame.markPlace || frame.MarkPlace || [];
+    const texts = frame.markText || frame.MarkText || [];
+    const channels = frame.channels || frame.Channels || [];
+    channels.forEach((channel, index) => {
+        if (!channel || index >= count) {
+            return;
+        }
+        drawIntegratedBand(ctx, width, index * pitch, pitch, channel.lower || channel.Lower || [], channel.upper || channel.Upper || [], places, texts);
+    });
+
+    ctx.strokeStyle = "#e0d3b0";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let index = 0; index <= count; index++) {
+        const y = Math.round(index * pitch) + 0.5;
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+    }
+    ctx.stroke();
+    drawProbes(ctx, size, frame);
+
+    const cursor = numberOf(frame, "cursorSeconds", "CursorSeconds");
+    if ((frame.hasCursor || frame.HasCursor) && seconds > 0) {
+        const x = ((cursor - frame.startSeconds) / seconds) * width;
+        if (x >= 0 && x <= width) {
+            ctx.strokeStyle = "#1a1a1a";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(Math.round(x) + 0.5, 0);
+            ctx.lineTo(Math.round(x) + 0.5, height);
+            ctx.stroke();
+        }
+    }
+}
+
+function drawIntegratedBand(ctx, width, rowTop, pitch, lower, upper, places, texts) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, rowTop, width, pitch);
+    ctx.clip();
+    const yOf = (place) => rowTop + pitch - place * pitch;
+    ctx.fillStyle = "rgba(30, 58, 138, 0.72)";
+    let run = -1;
+    const flush = (end) => {
+        if (run < 0 || end - run < 1) {
+            return;
+        }
+        ctx.beginPath();
+        ctx.moveTo(run + 0.5, yOf(upper[run]));
+        for (let x = run + 1; x < end; x++) {
+            ctx.lineTo(x + 0.5, yOf(upper[x]));
+        }
+        for (let x = end - 1; x >= run; x--) {
+            ctx.lineTo(x + 0.5, yOf(lower[x]));
+        }
+        ctx.closePath();
+        ctx.fill();
+    };
+    for (let x = 0; x <= lower.length; x++) {
+        const ok = x < lower.length && lower[x] >= 0 && upper[x] >= 0 && Number.isFinite(lower[x]) && Number.isFinite(upper[x]);
+        if (ok && run < 0) {
+            run = x;
+        }
+        if (!ok && run >= 0) {
+            flush(x);
+            run = -1;
+        }
+    }
+
+    ctx.strokeStyle = "#1e3a8a";
+    ctx.lineWidth = 1;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    strokeIntegratedEdge(ctx, upper, yOf);
+    strokeIntegratedEdge(ctx, lower, yOf);
+
+    ctx.strokeStyle = "rgba(247, 244, 234, 0.85)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i < places.length; i++) {
+        const y = yOf(places[i]);
+        ctx.moveTo(0, Math.round(y) + 0.5);
+        ctx.lineTo(width, Math.round(y) + 0.5);
+    }
+    ctx.stroke();
+
+    ctx.font = "13px Segoe UI, sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    let lastY = -100;
+    for (let i = places.length - 1; i >= 0; i--) {
+        const y = yOf(places[i]);
+        const text = texts[i] || "";
+        if (!text || y < rowTop + 8 || y > rowTop + pitch - 8 || Math.abs(y - lastY) < 16) {
+            continue;
+        }
+        lastY = y;
+        const tw = ctx.measureText(text).width;
+        ctx.fillStyle = "rgba(247, 244, 234, 0.94)";
+        ctx.fillRect(width - tw - 12, y - 9, tw + 8, 18);
+        ctx.fillStyle = "#1e3a8a";
+        ctx.fillText(text, width - 8, y);
+    }
+    ctx.restore();
+}
+
+function strokeIntegratedEdge(ctx, edge, yOf) {
+    ctx.beginPath();
+    let pen = false;
+    for (let x = 0; x < edge.length; x++) {
+        if (!(edge[x] >= 0) || !Number.isFinite(edge[x])) {
+            pen = false;
+            continue;
+        }
+        const y = yOf(edge[x]);
+        if (!pen) {
+            ctx.moveTo(x + 0.5, y);
+            pen = true;
+        } else {
+            ctx.lineTo(x + 0.5, y);
+        }
+    }
+    ctx.stroke();
 }
 
 const templateKey = "scanlink.protocol-templates";

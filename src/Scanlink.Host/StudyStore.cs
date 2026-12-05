@@ -58,6 +58,14 @@ public sealed record StudyFacts(
 
 public sealed record StudyResult(StudyFault Fault, StudyCard? Card);
 
+public readonly record struct StudyCensus(
+    int Studies,
+    int Waiting,
+    int Concluded,
+    int PrivateStudies,
+    int OrganizationStudies,
+    long Bytes);
+
 /// <summary>
 /// Запросы клиентов. Файл лежит рядом с учётными записями, вне репозитория.
 /// Имя из шапки EDF сюда не переносится.
@@ -199,6 +207,35 @@ public sealed class StudyStore
                 .Select(ToCard)
                 .ToArray();
         }
+    }
+
+    public StudyCensus Census()
+    {
+        lock (gate)
+        {
+            var concluded = 0;
+            var organizations = 0;
+            long bytes = 0;
+            foreach (var item in state.Items)
+            {
+                if (item.Conclusion is not null)
+                    concluded++;
+                if (!string.IsNullOrWhiteSpace(item.SenderName))
+                    organizations++;
+                bytes += StoredBytes(item.Stored);
+            }
+
+            var studies = state.Items.Count;
+            return new StudyCensus(studies, studies - concluded, concluded, studies - organizations, organizations, bytes);
+        }
+    }
+
+    private long StoredBytes(string stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored) || stored != Path.GetFileName(stored))
+            return 0;
+        var full = Path.Combine(directory, stored);
+        return File.Exists(full) ? new FileInfo(full).Length : 0;
     }
 
     public (Stream Stream, string FileName)? Open(string id, string login, DoorRole role)

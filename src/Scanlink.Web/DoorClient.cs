@@ -26,6 +26,33 @@ public enum InviteOutcome
 
 public sealed record DoorWho(string Login, string Role, string? Name);
 
+public sealed record SiteDesk(
+    int Studies,
+    int Waiting,
+    int Concluded,
+    int PrivateStudies,
+    int OrganizationStudies,
+    long Bytes,
+    bool TelegramToken,
+    bool TelegramChat,
+    AccountLine[]? Accounts,
+    InviteLine[]? Invites,
+    OrganizationLine[]? Organizations);
+
+public sealed record AccountLine(string Login, string Name, string Role);
+
+public sealed record InviteLine(string Role, DateTimeOffset Expires);
+
+public sealed record OrganizationLine(
+    string Login,
+    string Name,
+    int Debt,
+    int Routine,
+    int Day,
+    int Night,
+    int Full,
+    bool Confirmed);
+
 public sealed class DoorClient(HttpClient http)
 {
     public async Task<DoorWho?> Current()
@@ -297,6 +324,48 @@ public sealed class DoorClient(HttpClient http)
         catch (HttpRequestException)
         {
             return null;
+        }
+    }
+
+    public async Task<SiteDesk?> Desk()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/admin", null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return await response.Content.ReadFromJsonAsync<SiteDesk>();
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<bool> RemoveAccount(string login)
+    {
+        try
+        {
+            var url = "api/admin/accounts/" + Uri.EscapeDataString(login);
+            using var response = await Send(HttpMethod.Delete, url, null);
+            return response.IsSuccessStatusCode;
+        }
+        catch (HttpRequestException)
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> RevokeInvites()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/admin/invites/revoke", null);
+            return response.IsSuccessStatusCode;
+        }
+        catch (HttpRequestException)
+        {
+            return false;
         }
     }
 

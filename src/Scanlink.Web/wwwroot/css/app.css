@@ -656,6 +656,58 @@ html, body {
     padding: 0;
 }
 
+.life {
+    list-style: none;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 10px;
+    margin: 0 0 8px;
+    padding: 0;
+}
+
+.life li {
+    border: 1px solid #d5dde6;
+    border-radius: 8px;
+    padding: 12px 14px;
+    background: white;
+}
+
+.life strong {
+    display: block;
+    font-size: 22px;
+    font-weight: 650;
+}
+
+.life span {
+    color: #5e675f;
+}
+
+.people {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.people li {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    align-items: center;
+    padding: 12px 0;
+    border-bottom: 1px solid #e4eaf1;
+}
+
+.people li div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.people li span {
+    color: #5e675f;
+}
+
 .org-card {
     max-width: 40rem;
     border: 1px solid #d5dde6;
@@ -1176,6 +1228,106 @@ select {
     background: #f3edd6;
 }
 
+.aeeg-strip {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    z-index: 4;
+    display: flex;
+    align-items: flex-start;
+    height: 132px;
+    border-top: 1px solid #c9b98f;
+    background: #f7f4ea;
+    box-shadow: 0 -6px 16px rgba(28, 36, 48, 0.16);
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.aeeg-strip.shown {
+    visibility: visible;
+    pointer-events: auto;
+}
+
+.aeeg-call {
+    position: absolute;
+    right: 6px;
+    top: 2px;
+    z-index: 5;
+    height: 19px;
+    padding: 0 10px;
+    border: 1px solid #1e3a8a;
+    border-radius: 4px;
+    background: #fffdf7;
+    color: #1e3a8a;
+    font: 12px/17px "Segoe UI", sans-serif;
+    cursor: pointer;
+}
+
+.aeeg-call:hover,
+.aeeg-call.on {
+    background: #1e3a8a;
+    color: #fffdf7;
+}
+
+.aeeg-note {
+    position: absolute;
+    left: 50%;
+    top: 14px;
+    z-index: 7;
+    transform: translateX(-50%);
+    max-width: min(560px, calc(100% - 32px));
+    padding: 9px 16px;
+    border: 1px solid #c9b98f;
+    border-radius: 8px;
+    background: #fffdf7;
+    color: #1f2937;
+    font-size: 14px;
+    box-shadow: 0 6px 18px rgba(28, 36, 48, 0.18);
+    pointer-events: none;
+}
+
+.aeeg-name {
+    width: 92px;
+    height: 108px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    padding: 0 8px;
+    border-right: 1px solid #e0d3b0;
+    color: #1e3a8a;
+    background: #f7f4ea;
+}
+
+.aeeg-paper {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+
+.aeeg-paper canvas.aeeg {
+    width: 100%;
+    height: 108px;
+    cursor: crosshair;
+}
+
+.aeeg-window {
+    position: absolute;
+    top: 0;
+    height: 108px;
+    box-sizing: border-box;
+    border: 1px solid #1a1a1a;
+    background: rgba(26, 26, 26, 0.12);
+    pointer-events: none;
+    min-width: 2px;
+}
+
+.aeeg-clock {
+    position: relative;
+    height: 24px;
+}
+
 .print-only {
     display: none;
 }
@@ -1226,7 +1378,7 @@ select {
 
 .poly-readout {
     color: #c62828;
-    font-size: 11px;
+    font-size: 10px;
 }
 
 .probe-gap {
@@ -1252,12 +1404,14 @@ canvas {
     cursor: default;
 }
 
-canvas.ruler {
+canvas.ruler, canvas.aeeg {
     cursor: crosshair;
     touch-action: none;
 }
 
 .timebar {
+    position: relative;
+    z-index: 3;
     flex: none;
     display: flex;
     align-items: stretch;
