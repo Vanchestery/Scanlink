@@ -3,6 +3,19 @@ namespace Scanlink.Edf.Tests;
 public class ReaderTests
 {
     [Fact]
+    public void Signature_tells_a_recording_from_a_pdf()
+    {
+        var edf = new EdfFixture { Records = 1, Signals = { new EdfFixture.SignalSpec { SamplesPerRecord = 1, SamplesByRecord = [[0]] } } }.Build();
+        byte[] bdf = [0xFF, .. "BIOSEMI"u8];
+
+        Assert.True(EdfReader.Recognizes(edf));
+        Assert.True(EdfReader.Recognizes(bdf));
+        Assert.False(EdfReader.Recognizes("%PDF-1.7\n"u8));
+        Assert.False(EdfReader.Recognizes([0xFF, .. "NOTSEMI"u8]));
+        Assert.False(EdfReader.Recognizes("0"u8));
+    }
+
+    [Fact]
     public void Classic_reads_physical_values_and_unknown_record_count()
     {
         var fixture = new EdfFixture

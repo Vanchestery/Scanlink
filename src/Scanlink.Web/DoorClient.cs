@@ -194,11 +194,13 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
-    public async Task<StudySend> Upload(Stream stream, string fileName, string note, string name, string sex, int ageYears, int? ageMonths, string diagnosis)
+    public async Task<StudySend> Upload(Stream stream, string fileName, string note, string name, string sex, int ageYears, int? ageMonths, string diagnosis, bool forSelf = false)
     {
         try
         {
             using var content = new MultipartFormDataContent();
+            if (forSelf)
+                content.Add(new StringContent("true"), "forSelf");
             content.Add(new StreamContent(stream), "file", fileName);
             content.Add(new StringContent(note), "note");
             content.Add(new StringContent(name), "name");
@@ -450,7 +452,9 @@ public sealed record StudyCard(
     string Sex = "",
     int? AgeYears = null,
     int? AgeMonths = null,
-    string Diagnosis = "");
+    string Diagnosis = "",
+    string VideoName = "",
+    bool VideoReady = false);
 
 public sealed record OrganizationAccount(string Login, string Name, int Debt, int Routine, int Day, int Night, int Full, bool Confirmed = false);
 

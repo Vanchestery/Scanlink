@@ -19,7 +19,10 @@ public enum StudyFault
     Sex,
     Age,
     Diagnosis,
+    Offset,
 }
+
+public readonly record struct VideoProgress(long Received, long Total, bool Done);
 
 public sealed record StudyCard(
     string Id,
@@ -41,7 +44,9 @@ public sealed record StudyCard(
     string Sex = "",
     int? AgeYears = null,
     int? AgeMonths = null,
-    string Diagnosis = "");
+    string Diagnosis = "",
+    string VideoName = "",
+    bool VideoReady = false);
 
 public sealed record StudyFacts(
     string Id,
@@ -73,6 +78,10 @@ public readonly record struct StudyCensus(
 public sealed class StudyStore
 {
     public const long MaxBytes = 256L * 1024 * 1024;
+    public const long MaxVideoBytes = 16L * 1024 * 1024 * 1024;
+    public const int VideoChunkBytes = 8 * 1024 * 1024;
+
+    private static readonly string[] VideoExtensions = [".mp4", ".webm", ".mov"];
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -167,6 +176,12 @@ public sealed class StudyStore
             return new StudyResult(StudyFault.Size, null);
         }
 
+        if (!StartsAsRecording(full))
+        {
+            TryDelete(full);
+            return new StudyResult(StudyFault.Type, null);
+        }
+
         var item = new Item
         {
             Id = id,
@@ -223,6 +238,8 @@ public sealed class StudyStore
                 if (!string.IsNullOrWhiteSpace(item.SenderName))
                     organizations++;
                 bytes += StoredBytes(item.Stored);
+                if (item.VideoReady)
+                    bytes += StoredBytes(item.VideoStored);
             }
 
             var studies = state.Items.Count;
@@ -257,6 +274,137 @@ public sealed class StudyStore
         if (!File.Exists(full))
             return null;
         return (File.OpenRead(full), item.FileName);
+    }
+
+    public StudyFault StartVideo(string id, string login, DoorRole role, string fileName, long total)
+    {
+        var safeName = Path.GetFileName(fileName.Trim());
+        var extension = Path.GetExtension(safeName).ToLowerInvariant();
+        if (!VideoExtensions.Contains(extension))
+            return StudyFault.Type;
+        if (total <= 0)
+            return StudyFault.Empty;
+        if (total > MaxVideoBytes)
+            return StudyFault.Size;
+
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null)
+                return StudyFault.Missing;
+            if (item.VideoReady)
+                return StudyFault.Closed;
+            if (item.VideoName == safeName && item.VideoTotal == total)
+                return StudyFault.None;
+
+            if (item.VideoStored.Length > 0)
+                TryDelete(Path.Combine(directory, item.VideoStored + ".part"));
+            item.VideoName = safeName;
+            item.VideoTotal = total;
+            item.VideoStored = item.Id + ".video" + extension;
+            Save();
+            return StudyFault.None;
+        }
+    }
+
+    public VideoProgress? Video(string id, string login, DoorRole role)
+    {
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null || item.VideoStored.Length == 0)
+                return null;
+            return new VideoProgress(item.VideoReady ? item.VideoTotal : PartBytes(item), item.VideoTotal, item.VideoReady);
+        }
+    }
+
+    public (StudyFault Fault, VideoProgress Progress) AppendVideo(string id, string login, DoorRole role, long offset, ReadOnlySpan<byte> chunk)
+    {
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null || item.VideoStored.Length == 0)
+                return (StudyFault.Missing, default);
+            if (item.VideoReady)
+                return (StudyFault.Closed, new VideoProgress(item.VideoTotal, item.VideoTotal, true));
+
+            var part = Path.Combine(directory, item.VideoStored + ".part");
+            var received = PartBytes(item);
+            if (offset != received)
+                return (StudyFault.Offset, new VideoProgress(received, item.VideoTotal, false));
+            if (chunk.Length == 0 || chunk.Length > VideoChunkBytes || received + chunk.Length > item.VideoTotal)
+                return (StudyFault.Size, new VideoProgress(received, item.VideoTotal, false));
+            if (received == 0 && !LooksLikeVideo(chunk))
+                return (StudyFault.Type, new VideoProgress(0, item.VideoTotal, false));
+
+            using (var output = new FileStream(part, FileMode.Append, FileAccess.Write))
+                output.Write(chunk);
+            received += chunk.Length;
+            if (received == item.VideoTotal)
+            {
+                File.Move(part, Path.Combine(directory, item.VideoStored), overwrite: true);
+                item.VideoReady = true;
+                Save();
+            }
+
+            return (StudyFault.None, new VideoProgress(received, item.VideoTotal, item.VideoReady));
+        }
+    }
+
+    public (Stream Stream, string ContentType)? OpenVideo(string id, string login, DoorRole role)
+    {
+        string full;
+        string extension;
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null || !item.VideoReady)
+                return null;
+            full = Path.Combine(directory, item.VideoStored);
+            extension = Path.GetExtension(item.VideoStored);
+        }
+
+        if (!File.Exists(full))
+            return null;
+        var type = extension switch
+        {
+            ".webm" => "video/webm",
+            ".mov" => "video/quicktime",
+            _ => "video/mp4",
+        };
+        return (File.OpenRead(full), type);
+    }
+
+    private Item? Owned(string id, string login, DoorRole role)
+    {
+        if (!IdOk(id))
+            return null;
+        var item = Find(id);
+        if (item is null)
+            return null;
+        if (role == DoorRole.Doctor)
+            return item;
+        if (role is DoorRole.Client or DoorRole.Sender && item.ClientLogin.Equals(login, StringComparison.Ordinal))
+            return item;
+        return null;
+    }
+
+    private long PartBytes(Item item)
+    {
+        var part = Path.Combine(directory, item.VideoStored + ".part");
+        return File.Exists(part) ? new FileInfo(part).Length : 0;
+    }
+
+    /// <summary>MP4 и MOV начинаются с атома («ftyp», у старых MOV «moov», «mdat», «wide» или «free») с пятого байта, WebM — с метки EBML.</summary>
+    private static bool LooksLikeVideo(ReadOnlySpan<byte> head)
+    {
+        if (head.Length >= 4 && head[..4].SequenceEqual((ReadOnlySpan<byte>)[0x1A, 0x45, 0xDF, 0xA3]))
+            return true;
+        if (head.Length < 8)
+            return false;
+        var atom = head[4..8];
+        return atom.SequenceEqual("ftyp"u8) || atom.SequenceEqual("moov"u8) || atom.SequenceEqual("mdat"u8)
+            || atom.SequenceEqual("wide"u8) || atom.SequenceEqual("free"u8);
     }
 
     public StudyFacts? Facts(string id)
@@ -373,6 +521,14 @@ public sealed class StudyStore
     private Item? Find(string id) =>
         state.Items.FirstOrDefault(entry => entry.Id.Equals(id, StringComparison.Ordinal));
 
+    private static bool StartsAsRecording(string full)
+    {
+        Span<byte> head = stackalloc byte[Scanlink.Edf.EdfReader.SignatureBytes];
+        using var input = File.OpenRead(full);
+        return input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false) == head.Length
+            && Scanlink.Edf.EdfReader.Recognizes(head);
+    }
+
     private static long CopyLimited(Stream content, string full)
     {
         using var output = File.Create(full);
@@ -445,7 +601,9 @@ public sealed class StudyStore
             item.Sex,
             item.AgeYears,
             item.AgeMonths,
-            item.Diagnosis);
+            item.Diagnosis,
+            item.VideoName,
+            item.VideoReady);
     }
 
     private static StudyFacts ToFacts(Item item) => new(
@@ -505,5 +663,9 @@ public sealed class StudyStore
         public int? AgeYears { get; set; }
         public int? AgeMonths { get; set; }
         public string Diagnosis { get; set; } = "";
+        public string VideoName { get; set; } = "";
+        public string VideoStored { get; set; } = "";
+        public long VideoTotal { get; set; }
+        public bool VideoReady { get; set; }
     }
 }

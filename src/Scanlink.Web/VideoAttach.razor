@@ -1,0 +1,187 @@
+@implements IAsyncDisposable
+@inject IJSRuntime Js
+
+<div class="video-attach">
+    <label class="button ghost file">
+        @(picked is null ? (Resume ? "Выбрать видео для дозагрузки" : "Прикрепить видео") : "Выбрать другое видео")
+        <input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" @ref="input" @onchange="Pick" disabled="@(Disabled || sending)" />
+    </label>
+    @if (picked is not null)
+    {
+        <span class="video-attach-name">@picked.Name, @Size(picked.Size)</span>
+        @if (!sending)
+        {
+            <button type="button" class="link" @onclick="Drop" disabled="@Disabled">убрать</button>
+        }
+    }
+    @if (!Resume && picked is null)
+    {
+        <p class="hint">Если запись шла с видеомониторингом, прикрепите видео: MP4, WebM или MOV, до 16 ГБ. Видео без файла ЭЭГ не отправляется.</p>
+    }
+    @if (sending)
+    {
+        <div class="video-attach-progress">
+            <progress max="1000" value="@ProgressValue"></progress>
+            <span>Видео: @Percent % (@Size(received) из @Size(total)). Не закрывайте вкладку.</span>
+        </div>
+    }
+    @if (Resume && picked is not null && !sending)
+    {
+        <button type="button" class="button" @onclick="ResumeSend" disabled="@Disabled">Дозагрузить</button>
+    }
+    @if (error is not null)
+    {
+        <p class="error">@error</p>
+    }
+</div>
+
+@code {
+    public const long MaxBytes = 16L * 1024 * 1024 * 1024;
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public bool Resume { get; set; }
+
+    [Parameter]
+    public string StudyId { get; set; } = "";
+
+    [Parameter]
+    public string ExpectName { get; set; } = "";
+
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private ElementReference input;
+    private IJSObjectReference? module;
+    private DotNetObjectReference<VideoAttach>? self;
+    private Picked? picked;
+    private string? error;
+    private bool sending;
+    private long received;
+    private long total;
+
+    public bool HasVideo => picked is not null;
+
+    private int ProgressValue => total == 0 ? 0 : (int)(received * 1000 / total);
+
+    private int Percent => total == 0 ? 0 : (int)(received * 100 / total);
+
+    private async Task<IJSObjectReference> Module() =>
+        module ??= await Js.InvokeAsync<IJSObjectReference>("import", "./js/upload.js?v=1");
+
+    private async Task Pick()
+    {
+        error = null;
+        var chosen = await (await Module()).InvokeAsync<Picked?>("describe", input);
+        picked = null;
+        if (chosen is null)
+            return;
+        var extension = Path.GetExtension(chosen.Name);
+        if (!extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase)
+            && !extension.Equals(".webm", StringComparison.OrdinalIgnoreCase)
+            && !extension.Equals(".mov", StringComparison.OrdinalIgnoreCase))
+            error = $"«{chosen.Name}» не подходит: нужно видео MP4, WebM или MOV.";
+        else if (chosen.Size == 0)
+            error = "Видео пустое.";
+        else if (chosen.Size > MaxBytes)
+            error = "Видео больше 16 ГБ.";
+        if (error is not null)
+        {
+            await (await Module()).InvokeVoidAsync("clear", input);
+            return;
+        }
+
+        picked = chosen;
+        if (Resume && ExpectName.Length > 0 && chosen.Name != ExpectName)
+            error = $"Это другой файл, он загрузится заново. Чтобы продолжить с места обрыва, выберите «{ExpectName}».";
+    }
+
+    private async Task Drop()
+    {
+        picked = null;
+        error = null;
+        await (await Module()).InvokeVoidAsync("clear", input);
+    }
+
+    /// <summary>Отправляет выбранное видео к заявке. Возвращает текст ошибки или null.</summary>
+    public async Task<string?> Send(string studyId)
+    {
+        if (picked is null)
+            return null;
+        sending = true;
+        error = null;
+        received = 0;
+        total = picked.Size;
+        StateHasChanged();
+        self ??= DotNetObjectReference.Create(this);
+        string? code;
+        try
+        {
+            code = await (await Module()).InvokeAsync<string?>("send", TimeSpan.FromDays(1), input, studyId, self);
+        }
+        catch (JSException)
+        {
+            code = "failed";
+        }
+
+        sending = false;
+        error = code switch
+        {
+            null => null,
+            "type" => "Сервер не принял видео: внутри не MP4, WebM или MOV.",
+            "size" => "Видео больше 16 ГБ.",
+            "empty" => "Видео пустое.",
+            "closed" => null,
+            "offline" => "Связь пропала. Видео можно дозагрузить в «Мои заявки».",
+            _ => "Видео загрузилось не до конца. Его можно дозагрузить в «Мои заявки».",
+        };
+        if (error is null)
+        {
+            picked = null;
+            await (await Module()).InvokeVoidAsync("clear", input);
+        }
+
+        StateHasChanged();
+        return error;
+    }
+
+    private async Task ResumeSend()
+    {
+        if (await Send(StudyId) is null)
+            await OnDone.InvokeAsync();
+    }
+
+    [JSInvokable]
+    public void OnVideoProgress(long done, long size)
+    {
+        received = done;
+        total = size;
+        StateHasChanged();
+    }
+
+    private static string Size(long bytes) => bytes switch
+    {
+        >= 1L << 30 => $"{bytes / (double)(1L << 30):0.0} ГБ",
+        >= 1L << 20 => $"{bytes / (double)(1L << 20):0} МБ",
+        _ => $"{Math.Max(1, bytes / 1024)} КБ",
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        self?.Dispose();
+        if (module is not null)
+        {
+            try
+            {
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+        }
+    }
+
+    private sealed record Picked(string Name, long Size);
+}

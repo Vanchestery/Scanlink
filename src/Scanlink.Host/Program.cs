@@ -167,7 +167,8 @@ app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door, Telegram
         form["sex"].ToString(),
         ageYears,
         ageMonths,
-        form["diagnosis"].ToString());
+        form["diagnosis"].ToString(),
+        form["forSelf"].ToString() == "true");
     if (result.Fault != StudyFault.None)
         return AsStudyFault(result.Fault);
     if (result.Card is not null)
@@ -201,6 +202,57 @@ app.MapGet("/api/studies/{id}/file", (string id, ClaimsPrincipal user, PracticeD
     if (opened is null)
         return Results.NotFound();
     return Results.File(opened.Value.Stream, "application/octet-stream", opened.Value.FileName);
+});
+
+app.MapPost("/api/studies/{id}/video", (string id, VideoBody body, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    var role = RoleOf(user);
+    if (role is not DoorRole.Client and not DoorRole.Sender)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var login = user.Identity!.Name!;
+    var fault = door.StartVideo(id, login, role.Value, body.Name ?? "", body.Total);
+    if (fault != StudyFault.None)
+        return AsStudyFault(fault);
+    return Results.Ok(door.Video(id, login, role.Value));
+});
+
+app.MapPut("/api/studies/{id}/video", async (string id, long offset, HttpContext http, PracticeDoor door) =>
+{
+    var role = RoleOf(http.User);
+    if (role is not DoorRole.Client and not DoorRole.Sender)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var buffer = new byte[StudyStore.VideoChunkBytes + 1];
+    var length = 0;
+    int read;
+    while (length < buffer.Length && (read = await http.Request.Body.ReadAsync(buffer.AsMemory(length))) > 0)
+        length += read;
+    var (fault, progress) = door.AppendVideo(id, http.User.Identity!.Name!, role.Value, offset, buffer.AsSpan(0, length));
+    return fault switch
+    {
+        StudyFault.None or StudyFault.Closed => Results.Ok(progress),
+        StudyFault.Offset => Results.Json(progress, statusCode: StatusCodes.Status409Conflict),
+        _ => AsStudyFault(fault),
+    };
+});
+
+app.MapGet("/api/studies/{id}/video/progress", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    var role = RoleOf(user);
+    if (role is not DoorRole.Doctor and not DoorRole.Client and not DoorRole.Sender)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var progress = door.Video(id, user.Identity!.Name!, role.Value);
+    return progress is null ? Results.NotFound() : Results.Ok(progress);
+});
+
+app.MapGet("/api/studies/{id}/video", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    var role = RoleOf(user);
+    if (role is not DoorRole.Doctor and not DoorRole.Client and not DoorRole.Sender)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var opened = door.OpenVideo(id, user.Identity!.Name!, role.Value);
+    if (opened is null)
+        return Results.NotFound();
+    return Results.File(opened.Value.Stream, opened.Value.ContentType, enableRangeProcessing: true);
 });
 
 app.MapPost("/api/studies/{id}/conclusion", (string id, ConclusionBody body, ClaimsPrincipal user, PracticeDoor door) =>
@@ -396,6 +448,8 @@ internal sealed record AcceptBody(string? Login, string? Password, string? Name)
 internal sealed record RegisterBody(string? Name, string? Login, string? Password);
 
 internal sealed record ConclusionBody(string? Text);
+
+internal sealed record VideoBody(string? Name, long Total);
 
 internal sealed record QuoteBody(int Rubles, int WaitMinutes);
 

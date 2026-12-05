@@ -1,8 +1,9 @@
 @inject DoorClient Door
 
 <div class="client-page">
-    <h1>@(string.IsNullOrWhiteSpace(heading) ? "Запрос" : heading)</h1>
-    <form @onsubmit="Submit" @onsubmit:preventDefault>
+    <h1>@(Section == "mine" ? "Мои заявки" : "Новая заявка")</h1>
+    <form class="@(Section == "mine" ? "away" : null)" @onsubmit="Submit" @onsubmit:preventDefault>
+        <p class="hint">@StudyFile.Hint</p>
         <label class="button file">
             Выбрать файл
             <InputFile OnChange="Pick" accept=".edf,.bdf,.EDF,.BDF" disabled="@busy" />
@@ -11,7 +12,19 @@
         {
             <p>@file.Name</p>
         }
-        <p class="hint">Фамилия, имя, пол и возраст нужны настоящие: врач поставит их в оформление результатов. Отчество и предварительный диагноз можно не указывать.</p>
+        @if (fileError is not null)
+        {
+            <p class="error">@fileError</p>
+        }
+        <VideoAttach @ref="video" Disabled="@(busy || file is null)" />
+        <div class="report-sex for-whom">
+            <span>Исследование</span>
+            <button type="button" class="@(forSelf ? "on" : null)" @onclick="ForMe" disabled="@busy">Для себя</button>
+            <button type="button" class="@(!forSelf ? "on" : null)" @onclick="ForWard" disabled="@busy">Для ребёнка или подопечного</button>
+        </div>
+        <p class="hint">@(forSelf
+            ? "ФИО взяты из регистрации, их можно поправить. Пол и возраст нужны настоящие: врач поставит их в оформление результатов."
+            : "Напишите ФИО, пол и возраст того, чьё это исследование. Ваши данные в регистрации не изменятся.")</p>
         <div class="name-fields">
             <label>
                 Фамилия
@@ -31,17 +44,19 @@
             <button type="button" class="@(sex == "Мужской" ? "on" : null)" @onclick='() => sex = "Мужской"' disabled="@busy">Мужской</button>
             <button type="button" class="@(sex == "Женский" ? "on" : null)" @onclick='() => sex = "Женский"' disabled="@busy">Женский</button>
         </div>
-        <label>
-            Возраст, лет
-            <input @bind="ageYears" @bind:event="oninput" maxlength="3" inputmode="numeric" disabled="@busy" />
-        </label>
-        @if (AskMonths)
-        {
+        <div class="age-fields">
             <label>
-                Месяцев
-                <input @bind="ageMonths" @bind:event="oninput" maxlength="2" inputmode="numeric" disabled="@busy" />
+                Возраст, лет
+                <input @bind="ageYears" @bind:event="oninput" maxlength="3" inputmode="numeric" disabled="@busy" />
             </label>
-        }
+            @if (AskMonths)
+            {
+                <label>
+                    Месяцев
+                    <input @bind="ageMonths" @bind:event="oninput" maxlength="2" inputmode="numeric" disabled="@busy" />
+                </label>
+            }
+        </div>
         <label>
             Предварительный диагноз
             <textarea rows="2" @bind="diagnosis" maxlength="500" disabled="@busy"></textarea>
@@ -54,22 +69,33 @@
         {
             <p class="error">@message</p>
         }
-        <button class="button" type="submit" disabled="@(busy || file is null)">Отправить запрос</button>
+        <button class="button" type="submit" disabled="@(busy || file is null)">Отправить заявку</button>
     </form>
-    @if (studies.Count == 0)
+    @if (Section == "mine")
     {
-        <p class="empty">Запросов пока нет.</p>
-    }
-    else
-    {
-        <ul class="requests">
-            @foreach (var item in studies)
-            {
-                <li>
-                    <StudyFacts Item="item" />
-                </li>
-            }
-        </ul>
+        if (notice is not null)
+        {
+            <p class="error">@notice</p>
+        }
+        if (studies.Count == 0)
+        {
+            <p class="empty">Заявок пока нет. Создайте её в разделе «Новая заявка».</p>
+        }
+        else
+        {
+            <ul class="requests">
+                @foreach (var item in studies)
+                {
+                    <li>
+                        <StudyFacts Item="item" />
+                        @if (item.VideoName.Length > 0 && !item.VideoReady)
+                        {
+                            <VideoAttach Resume="true" StudyId="@item.Id" ExpectName="@item.VideoName" OnDone="Reload" />
+                        }
+                    </li>
+                }
+            </ul>
+        }
     }
 </div>
 
@@ -77,7 +103,14 @@
     [Parameter]
     public string Name { get; set; } = "";
 
+    [Parameter]
+    public string Section { get; set; } = "new";
+
+    [Parameter]
+    public EventCallback OnSent { get; set; }
+
     private readonly List<StudyCard> studies = [];
+    private string shownSection = "";
     private IBrowserFile? file;
     private string note = "";
     private string surname = "";
@@ -89,27 +122,72 @@
     private string diagnosis = "";
     private string heading = "";
     private string? message;
+    private string? fileError;
+    private string? notice;
+    private VideoAttach? video;
     private bool busy;
+    private bool forSelf = true;
 
     protected override async Task OnInitializedAsync()
     {
         heading = Name;
-        await Reload();
+        FillOwnName();
     }
 
-    private void Pick(InputFileChangeEventArgs args)
+    protected override async Task OnParametersSetAsync()
     {
-        file = args.File;
+        if (Section == shownSection)
+            return;
+        shownSection = Section;
+        if (Section == "mine")
+            await Reload();
+    }
+
+    private void ForMe()
+    {
+        if (forSelf)
+            return;
+        forSelf = true;
+        FillOwnName();
         message = null;
+    }
+
+    private void ForWard()
+    {
+        if (!forSelf)
+            return;
+        forSelf = false;
+        surname = "";
+        given = "";
+        patronymic = "";
+        sex = "";
+        ageYears = "";
+        ageMonths = "";
+        message = null;
+    }
+
+    private void FillOwnName()
+    {
+        var parts = heading.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        surname = parts.Length > 0 ? parts[0] : "";
+        given = parts.Length > 1 ? parts[1] : "";
+        patronymic = parts.Length > 2 ? string.Join(' ', parts.Skip(2)) : "";
+    }
+
+    private async Task Pick(InputFileChangeEventArgs args)
+    {
+        message = null;
+        file = null;
+        fileError = await StudyFile.Problem(args.File);
+        if (fileError is null)
+            file = args.File;
     }
 
     private async Task Submit()
     {
         if (file is null)
-            return;
-        if (file.Size > 256L * 1024 * 1024)
         {
-            message = "Файл больше 256 МБ.";
+            message = "Сначала выберите файл EDF или BDF.";
             return;
         }
 
@@ -128,21 +206,24 @@
 
         busy = true;
         message = null;
-        await using var stream = file.OpenReadStream(256L * 1024 * 1024);
-        var sent = await Door.Upload(stream, file.Name, note, cleanName, sex, years, months, diagnosis);
+        await using var stream = file.OpenReadStream(StudyFile.MaxBytes);
+        var sent = await Door.Upload(stream, file.Name, note, cleanName, sex, years, months, diagnosis, forSelf);
+        notice = null;
+        if (sent.Card is not null && video?.HasVideo == true)
+            notice = await video.Send(sent.Card.Id);
         busy = false;
         if (sent.Card is null)
         {
             message = sent.Error switch
             {
-                "type" => "Нужен файл EDF или BDF.",
+                "type" => "Сервер не принял файл: внутри не запись EDF или BDF.",
                 "size" => "Файл больше 256 МБ.",
                 "empty" => "Файл пустой.",
                 "note" => "Комментарий длиннее 500 знаков.",
                 "name" => "Напишите фамилию и имя: буквами, до 40 знаков.",
                 "sex" or "age" or "diagnosis" => PatientPassport.Fault(sent.Error),
                 "offline" => "Нет связи с дверью.",
-                _ => "Запрос не отправился.",
+                _ => "Заявка не отправилась.",
             };
             return;
         }
@@ -150,8 +231,9 @@
         file = null;
         note = "";
         diagnosis = "";
-        heading = cleanName;
-        await Reload();
+        if (forSelf)
+            heading = cleanName;
+        await OnSent.InvokeAsync();
     }
 
     private bool AskMonths => int.TryParse(ageYears.Trim(), out var years) && years is >= 0 and < 2;

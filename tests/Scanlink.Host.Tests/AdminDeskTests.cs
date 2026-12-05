@@ -1,4 +1,4 @@
-namespace Scanlink.Host.Tests;
+﻿namespace Scanlink.Host.Tests;
 
 public class AdminDeskTests
 {
@@ -9,7 +9,7 @@ public class AdminDeskTests
     {
         using var desk = Open();
         desk.Register("Лена", "lena", "password-client-9");
-        using var file = new MemoryStream("edf-bytes"u8.ToArray());
+        using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
         var study = desk.Submit("lena", "Лена", "night.edf", file);
 
         var before = desk.Door.Desk(true, false, Now);
@@ -24,10 +24,27 @@ public class AdminDeskTests
         Assert.DoesNotContain(after.Accounts, account => account.Login == "lena");
         Assert.Null(desk.Door.Authenticate("lena", "password-client-9"));
         Assert.Equal(1, after.Studies);
-        Assert.Equal("edf-bytes".Length, after.Bytes);
+        Assert.Equal("0       edf-bytes".Length, after.Bytes);
         Assert.Equal("Лена", desk.Door.Studies("yan", DoorRole.Doctor)[0].ClientName);
         Assert.Equal(StudyFault.None, study.Fault);
         Assert.False(desk.Door.RemoveAccount("yan", Now));
+    }
+
+    [Fact]
+    public void A_study_for_a_child_keeps_the_parent_name_on_the_account()
+    {
+        using var desk = Open();
+        desk.Register("Иванова Анна", "anna", "password-client-9");
+        using var childFile = new MemoryStream("0       child"u8.ToArray());
+        desk.Door.SubmitStudy("anna", "Иванов Петя", "child.edf", childFile, "", Now, "Мужской", 4, null, "");
+
+        Assert.Equal("Иванова Анна", desk.Door.Desk(false, false, Now).Accounts.Single(account => account.Login == "anna").Name);
+        Assert.Equal("Иванов Петя", desk.Door.Studies("anna", DoorRole.Client)[0].ClientName);
+
+        using var ownFile = new MemoryStream("0       own"u8.ToArray());
+        desk.Door.SubmitStudy("anna", "Иванова Анна Сергеевна", "own.edf", ownFile, "", Now, "Женский", 34, null, "", forSelf: true);
+
+        Assert.Equal("Иванова Анна Сергеевна", desk.Door.Desk(false, false, Now).Accounts.Single(account => account.Login == "anna").Name);
     }
 
     [Fact]
@@ -57,10 +74,10 @@ public class AdminDeskTests
         using var desk = Open();
         var token = desk.Door.CreateInvite(Now, DoorRole.Sender);
         desk.Door.AcceptInvite(token, "clinic", "password-cabinet-9", Now, "Клиника Сон");
-        using var clinicFile = new MemoryStream("clinic"u8.ToArray());
+        using var clinicFile = new MemoryStream("0       clinic"u8.ToArray());
         desk.Submit("clinic", "Лена", "night.edf", clinicFile);
         desk.Register("Мира", "mira", "password-client-9");
-        using var ownFile = new MemoryStream("own-file"u8.ToArray());
+        using var ownFile = new MemoryStream("0       own-file"u8.ToArray());
         desk.Submit("mira", "Мира", "day.edf", ownFile);
 
         var site = desk.Door.Desk(false, false, Now);
@@ -69,7 +86,7 @@ public class AdminDeskTests
         Assert.Equal(1, site.OrganizationStudies);
         Assert.Equal(1, site.PrivateStudies);
         Assert.Equal(2, site.Waiting);
-        Assert.Equal("clinic".Length + "own-file".Length, site.Bytes);
+        Assert.Equal("0       clinic".Length + "0       own-file".Length, site.Bytes);
         Assert.False(site.TelegramToken);
         Assert.Contains(site.Organizations, org => org.Name == "Клиника Сон" && org.Debt == 0 && !org.Confirmed);
         Assert.DoesNotContain("Лена", site.Accounts.Select(account => account.Name));

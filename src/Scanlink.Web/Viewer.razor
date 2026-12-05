@@ -9,10 +9,6 @@
                     Открыть
                     <InputFile OnChange="OpenFile" accept=".edf,.bdf,.EDF,.BDF" disabled="@loading" />
                 </label>
-                <button type="button" class="button ghost tool" @onclick="OpenExample" disabled="@loading">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5h8L18 8.5V19.5H6z" /><path d="M14 4.5V8.5H18" /><path d="M8 14.5c1-.8 1.6-.8 2.4 0s1.5.8 2.4 0 1.6-.8 2.6 0" /></svg>
-                    Пример
-                </button>
             </div>
             <div class="tool-group">
                 <button type="button" class="button ghost tool @(rulerOn ? "on" : null)" @onclick="ToggleRuler" disabled="@NoWaves">
@@ -33,7 +29,7 @@
                 </button>
                 <button type="button" class="button ghost tool" @onclick="ShowVideo" disabled="@NoWaves">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5h16v9H4z" /><path d="M10 10v4.5l4-2.25z" /></svg>
-                    Добавить видео
+                    @(studyVideoShown is null ? "Добавить видео" : "Видео заявки")
                 </button>
             </div>
             <div class="tool-group">
@@ -175,7 +171,7 @@
             }
             else if (recording is null)
             {
-                <p class="empty">Откройте EDF или BDF с диска либо нажмите «Пример».</p>
+                <p class="empty">Откройте файл EDF или BDF кнопкой «Открыть».</p>
             }
             else if (recording.Signals.Any(signal => signal.IsAnnotation) && !recording.Signals.Any(signal => !signal.IsAnnotation && signal.SampleRateHz is > 0))
             {

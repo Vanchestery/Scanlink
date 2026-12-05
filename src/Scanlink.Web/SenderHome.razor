@@ -16,6 +16,7 @@
         @if (section == "new")
         {
     <form @onsubmit="Submit" @onsubmit:preventDefault>
+        <p class="hint">@StudyFile.Hint</p>
         <label class="button file">
             Выбрать файл
             <InputFile OnChange="Pick" accept=".edf,.bdf,.EDF,.BDF" disabled="@busy" />
@@ -24,6 +25,11 @@
         {
             <p>@file.Name</p>
         }
+        @if (fileError is not null)
+        {
+            <p class="error">@fileError</p>
+        }
+        <VideoAttach @ref="video" Disabled="@(busy || file is null)" />
         <p class="hint">Фамилия, имя, пол и возраст пациента нужны настоящие: врач поставит их в оформление результатов. Отчество и предварительный диагноз можно не указывать.</p>
         <div class="name-fields">
             <label>
@@ -70,20 +76,31 @@
         <button class="button" type="submit" disabled="@(busy || file is null)">Отправить исследование</button>
     </form>
         }
-        else if (studies.Count == 0)
-        {
-            <p class="empty">Исследований пока нет.</p>
-        }
         else
         {
-            <ul class="requests">
-                @foreach (var item in studies)
-                {
-                    <li>
-                        <StudyFacts Item="item" />
-                    </li>
-                }
-            </ul>
+            @if (notice is not null)
+            {
+                <p class="error">@notice</p>
+            }
+            @if (studies.Count == 0)
+            {
+                <p class="empty">Исследований пока нет.</p>
+            }
+            else
+            {
+                <ul class="requests">
+                    @foreach (var item in studies)
+                    {
+                        <li>
+                            <StudyFacts Item="item" />
+                            @if (item.VideoName.Length > 0 && !item.VideoReady)
+                            {
+                                <VideoAttach Resume="true" StudyId="@item.Id" ExpectName="@item.VideoName" OnDone="Reload" />
+                            }
+                        </li>
+                    }
+                </ul>
+            }
         }
     </div>
 </div>
@@ -105,6 +122,9 @@
     private string ageMonths = "";
     private string diagnosis = "";
     private string? message;
+    private string? fileError;
+    private string? notice;
+    private VideoAttach? video;
     private bool busy;
 
     protected override async Task OnInitializedAsync()
@@ -113,19 +133,20 @@
         await Reload();
     }
 
-    private void Pick(InputFileChangeEventArgs args)
+    private async Task Pick(InputFileChangeEventArgs args)
     {
-        file = args.File;
         message = null;
+        file = null;
+        fileError = await StudyFile.Problem(args.File);
+        if (fileError is null)
+            file = args.File;
     }
 
     private async Task Submit()
     {
         if (file is null)
-            return;
-        if (file.Size > 256L * 1024 * 1024)
         {
-            message = "Файл больше 256 МБ.";
+            message = "Сначала выберите файл EDF или BDF.";
             return;
         }
 
@@ -144,14 +165,17 @@
 
         busy = true;
         message = null;
-        await using var stream = file.OpenReadStream(256L * 1024 * 1024);
+        await using var stream = file.OpenReadStream(StudyFile.MaxBytes);
         var sent = await Door.Upload(stream, file.Name, note, cleanName, sex, years, months, diagnosis);
+        notice = null;
+        if (sent.Card is not null && video?.HasVideo == true)
+            notice = await video.Send(sent.Card.Id);
         busy = false;
         if (sent.Card is null)
         {
             message = sent.Error switch
             {
-                "type" => "Нужен файл EDF или BDF.",
+                "type" => "Сервер не принял файл: внутри не запись EDF или BDF.",
                 "size" => "Файл больше 256 МБ.",
                 "empty" => "Файл пустой.",
                 "note" => "Комментарий длиннее 500 знаков.",

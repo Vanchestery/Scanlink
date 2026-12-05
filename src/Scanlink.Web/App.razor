@@ -15,8 +15,13 @@ else if (inviteToken is not null)
 else if (inside && client)
 {
     <div class="shell">
-        <SiteBar Who="@displayName" SignedIn="true" OnLeave="Leave" />
-        <ClientHome Name="@displayName" />
+        <SiteBar Who="@displayName" SignedIn="true" OnLeave="Leave">
+            <nav class="nav no-print">
+                <button type="button" class="@(clientPlace == "new" ? "on" : null)" @onclick='() => clientPlace = "new"'>Новая заявка</button>
+                <button type="button" class="@(clientPlace == "mine" ? "on" : null)" @onclick='() => clientPlace = "mine"'>Мои заявки</button>
+            </nav>
+        </SiteBar>
+        <ClientHome Name="@displayName" Section="@clientPlace" OnSent='() => clientPlace = "mine"' />
     </div>
 }
 else if (inside && sender)
@@ -103,6 +108,7 @@ else
     private int studyToken;
     private int listToken = 1;
     private string place = "requests";
+    private string clientPlace = "new";
 
     private bool doctor => role == "doctor";
     private bool client => role == "client";

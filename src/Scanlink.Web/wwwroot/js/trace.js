@@ -31,20 +31,7 @@ export function bindVideo(panel, dotnet) {
         }
 
         videoUrl = URL.createObjectURL(chosen);
-        videoAligned = false;
-        videoAlignLabel = "";
-        const generation = ++videoGeneration;
-        videoDotNet?.invokeMethodAsync("OnVideoCleared", generation);
-        videoPicture.src = videoUrl;
-        videoPicture.style.display = "block";
-        const empty = panel.querySelector("[data-empty]");
-        if (empty) {
-            empty.style.display = "none";
-        }
-
-        videoPicture.pause();
-        paintVideoChrome();
-        applyVideo();
+        showVideoSource(videoUrl);
     });
     videoPicture.addEventListener("loadedmetadata", measureVideo);
     videoPicture.addEventListener("durationchange", measureVideo);
@@ -62,6 +49,37 @@ export function bindVideo(panel, dotnet) {
     dragVideo(bar, panel);
     scaleVideo(handle, panel, false);
     scaleVideo(handleLeft, panel, true);
+}
+
+export function openVideoUrl(url) {
+    if (!videoPicture) {
+        return;
+    }
+
+    if (videoUrl) {
+        URL.revokeObjectURL(videoUrl);
+        videoUrl = null;
+    }
+
+    showVideoSource(url);
+}
+
+function showVideoSource(src) {
+    videoAligned = false;
+    videoAlignLabel = "";
+    const generation = ++videoGeneration;
+    videoDotNet?.invokeMethodAsync("OnVideoCleared", generation);
+    videoPicture.preload = "metadata";
+    videoPicture.src = src;
+    videoPicture.style.display = "block";
+    const empty = videoRoot?.querySelector("[data-empty]");
+    if (empty) {
+        empty.style.display = "none";
+    }
+
+    videoPicture.pause();
+    paintVideoChrome();
+    applyVideo();
 }
 
 export function setVideoLag(seconds, label) {
@@ -103,6 +121,24 @@ export function seekVideo(eegSeconds) {
         seekPosted = false;
         applyVideo();
     });
+}
+
+export function forgetVideo() {
+    closeVideo();
+    videoAligned = false;
+    videoAlignLabel = "";
+    const generation = ++videoGeneration;
+    videoDotNet?.invokeMethodAsync("OnVideoCleared", generation);
+    if (videoPicture) {
+        videoPicture.style.display = "";
+    }
+
+    const empty = videoRoot?.querySelector("[data-empty]");
+    if (empty) {
+        empty.style.display = "";
+    }
+
+    paintVideoChrome();
 }
 
 export function closeVideo() {

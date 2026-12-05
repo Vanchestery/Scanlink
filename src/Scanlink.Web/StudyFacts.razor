@@ -9,6 +9,10 @@
         <div><dt>Отправитель</dt><dd>@(string.IsNullOrEmpty(Item.SenderName) ? "частное лицо" : Item.SenderName)</dd></div>
     }
     <div><dt>Файл</dt><dd>@Item.FileName</dd></div>
+    @if (!string.IsNullOrEmpty(Item.VideoName))
+    {
+        <div><dt>Видео</dt><dd>@Item.VideoName@(Item.VideoReady ? "" : " — загружено не до конца")</dd></div>
+    }
     <div><dt>Длительность</dt><dd>@(string.IsNullOrWhiteSpace(Item.Reading) ? "—" : Item.Reading)</dd></div>
     <div><dt>Отправлено</dt><dd>@When(Item.RequestedAt)</dd></div>
     <div><dt>Статус</dt><dd>@(Item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</dd></div>

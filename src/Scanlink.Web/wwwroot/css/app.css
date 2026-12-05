@@ -56,11 +56,12 @@ html, body {
 
 .shell > .client-page {
     flex: 1;
+    min-height: 0;
     overflow: auto;
-    width: min(960px, calc(100% - 48px));
+    width: 100%;
     max-width: none;
-    margin: 28px auto 48px;
-    padding: 0;
+    margin: 0;
+    padding: 28px max(24px, calc((100% - 960px) / 2)) 48px;
     box-sizing: border-box;
 }
 
@@ -395,6 +396,34 @@ html, body {
     margin: 12px 0 8px;
 }
 
+.client-page > * {
+    max-width: 480px;
+}
+
+.client-page .name-fields {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.client-page .for-whom {
+    flex-wrap: wrap;
+    margin-top: 16px;
+}
+
+.client-page .age-fields {
+    display: flex;
+    gap: 20px;
+    align-items: flex-end;
+}
+
+.client-page .age-fields label {
+    display: block;
+    margin: 12px 0 8px;
+}
+
+.client-page .age-fields input {
+    width: 4.5em;
+}
+
 .org-title {
     display: flex;
     align-items: baseline;
@@ -475,6 +504,56 @@ html, body {
 
 .client-page .hint {
     margin: 12px 0 0;
+}
+
+.client-page .requests {
+    margin: 8px 0 0;
+}
+
+.video-attach {
+    margin: 12px 0 4px;
+}
+
+.video-attach .button.file {
+    display: inline-block;
+}
+
+.video-attach-name {
+    margin-left: 10px;
+    color: #3d4a5c;
+}
+
+.video-attach .link {
+    margin-left: 8px;
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--forest);
+    text-decoration: underline;
+    font: inherit;
+    cursor: pointer;
+}
+
+.video-attach > .button:not(.file) {
+    margin-top: 8px;
+}
+
+.video-attach-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 8px;
+}
+
+.video-attach-progress progress {
+    width: 100%;
+    height: 10px;
+    accent-color: var(--forest);
+}
+
+.client-page form > .button.file {
+    display: inline-block;
+    margin: 10px 0 4px;
 }
 
 .client-page textarea,

@@ -10,3 +10,6 @@ TestResults/
 *.edf
 *.bdf
 !*.edf/
+*.mp4
+*.webm
+*.mov

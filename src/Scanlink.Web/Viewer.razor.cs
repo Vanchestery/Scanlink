@@ -83,6 +83,8 @@ public partial class Viewer : ComponentBase
     private double? videoSeconds;
     private string videoNote = "";
     private string videoAskText = "";
+    private string? studyVideoUrl;
+    private string? studyVideoShown;
     private const int AlignStart = 0;
     private const int AlignEnd = 1;
     private const int AlignMiddle = 2;
@@ -118,7 +120,7 @@ public partial class Viewer : ComponentBase
     private bool stripLock;
     private int stripTicket;
     private bool rulerOn;
-    private bool amplitudeOn = true;
+    private bool amplitudeOn;
     private bool rulerDrag;
     private bool labelOn;
     private bool labelDrag;
@@ -323,9 +325,10 @@ public partial class Viewer : ComponentBase
     {
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=25");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=26");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
+            await ApplyStudyVideo();
         }
 
         if (module is null || resizeRef is null || string.IsNullOrEmpty(paper.Id))
@@ -400,6 +403,8 @@ public partial class Viewer : ComponentBase
                 buffer.Position = 0;
                 var opened = EdfReader.Open(buffer);
                 Swap(opened, buffer, card?.FileName ?? "запрос.edf");
+                studyVideoUrl = card?.VideoReady == true ? $"api/studies/{Uri.EscapeDataString(id)}/video" : null;
+                await ApplyStudyVideo();
             }
             catch (Exception exception)
             {
@@ -557,6 +562,31 @@ public partial class Viewer : ComponentBase
     }
 
     private void HideVideo() => videoOpen = false;
+
+    private async Task ApplyStudyVideo()
+    {
+        if (module is null)
+            return;
+        if (studyVideoUrl is not null)
+        {
+            if (studyVideoUrl == studyVideoShown)
+                return;
+            studyVideoShown = studyVideoUrl;
+            await module.InvokeVoidAsync("openVideoUrl", studyVideoUrl);
+        }
+        else
+        {
+            if (studyVideoShown is not null)
+            {
+                studyVideoShown = null;
+                videoSeconds = null;
+                await module.InvokeVoidAsync("forgetVideo");
+            }
+
+            if (videoSeconds is null)
+                videoOpen = false;
+        }
+    }
 
     [JSInvokable]
     public void OnVideoCleared(int generation)
@@ -736,6 +766,8 @@ public partial class Viewer : ComponentBase
             buffer.Position = 0;
             var opened = EdfReader.Open(buffer);
             Swap(opened, buffer, file.Name);
+            studyVideoUrl = null;
+            await ApplyStudyVideo();
         }
         catch (Exception exception)
         {
@@ -746,37 +778,6 @@ public partial class Viewer : ComponentBase
             loading = false;
             redrawQueued = recording is not null;
         }
-    }
-
-    private async Task OpenExample()
-    {
-        loadGeneration++;
-        studyClientName = "";
-        studySenderName = "";
-        studySex = "";
-        studyAgeYears = null;
-        studyAgeMonths = null;
-        studyDiagnosis = "";
-        studyNote = "";
-        studyRequestedAt = null;
-        studyMinutes = null;
-        studyListRubles = null;
-        studyAgreedRubles = null;
-        studyWaitMinutes = null;
-        infoOpen = false;
-        conclusion = "";
-        conclusionDraft = "";
-        conclusionSent = false;
-        conclusionOpen = false;
-        conclusionMessage = null;
-        if (StudyId is not null)
-            await OnLeaveStudy.InvokeAsync();
-        error = null;
-        var bytes = DemoEdf.Create();
-        var buffer = new MemoryStream(bytes);
-        var opened = EdfReader.Open(buffer);
-        Swap(opened, buffer, "пример, 8 с");
-        redrawQueued = true;
     }
 
     private async Task OnUv(ChangeEventArgs args)

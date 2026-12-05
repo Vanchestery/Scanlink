@@ -1,4 +1,4 @@
-namespace Scanlink.Host.Tests;
+﻿namespace Scanlink.Host.Tests;
 
 public class StudyStoreTests
 {
@@ -9,7 +9,7 @@ public class StudyStoreTests
     {
         using var door = Open();
         var created = door.Register("Лена", "lena", "password-client-9");
-        using var file = new MemoryStream("edf-bytes"u8.ToArray());
+        using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
         var study = door.Submit("lena", "Лена", "night.edf", file, "посмотрите ночную запись");
 
         var doctor = door.List("yan", DoorRole.Doctor);
@@ -26,20 +26,20 @@ public class StudyStoreTests
         Assert.Equal("", doctor[0].SenderName);
         Assert.Equal("night.edf", owner[0].FileName);
         Assert.Empty(other);
-        Assert.Equal("edf-bytes", System.Text.Encoding.UTF8.GetString(ReadAll(opened!.Value.Stream)));
+        Assert.Equal("0       edf-bytes", System.Text.Encoding.UTF8.GetString(ReadAll(opened!.Value.Stream)));
         Assert.Null(denied);
         Assert.DoesNotContain("password-client-9", File.ReadAllText(door.AccountsPath));
     }
 
     [Fact]
-    public void The_name_typed_before_sending_replaces_the_registration_name()
+    public void The_name_typed_for_oneself_replaces_the_registration_name()
     {
         using var door = Open();
         door.Register("UserTest", "lena", "password-client-9");
-        using var empty = new MemoryStream("edf-bytes"u8.ToArray());
-        var blank = door.Submit("lena", "   ", "night.edf", empty, "");
-        using var file = new MemoryStream("edf-bytes"u8.ToArray());
-        var study = door.Submit("lena", "Иванов Иван Иванович", "night.edf", file, "");
+        using var empty = new MemoryStream("0       edf-bytes"u8.ToArray());
+        var blank = door.Submit("lena", "   ", "night.edf", empty, "", forSelf: true);
+        using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
+        var study = door.Submit("lena", "Иванов Иван Иванович", "night.edf", file, "", forSelf: true);
 
         Assert.Equal(StudyFault.Name, blank.Fault);
         Assert.Equal("Иванов Иван Иванович", study.Card!.ClientName);
@@ -54,7 +54,7 @@ public class StudyStoreTests
         var token = door.CreateSendingInvite(Now);
         var blank = door.AcceptSending(token, "clinic", "password-cabinet-9", "  ");
         var created = door.AcceptSending(token, "clinic", "password-cabinet-9", "Клиника Сон");
-        using var file = new MemoryStream("edf-bytes"u8.ToArray());
+        using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
         var study = door.Submit("clinic", "Иванов Иван", "night.edf", file, "");
         var doctor = door.List("yan", DoorRole.Doctor);
         var own = door.List("clinic", DoorRole.Sender);
@@ -79,15 +79,18 @@ public class StudyStoreTests
     public void Conclusion_is_sent_once_and_a_foreign_file_is_refused()
     {
         using var door = Open();
-        using var file = new MemoryStream("edf-bytes"u8.ToArray());
+        using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
         var study = door.Submit("lena", "Лена", @"C:\secret\night.EDF", file, "");
         var again = door.Submit("lena", "Лена", "note.txt", new MemoryStream("x"u8.ToArray()), "");
+        var renamed = door.Submit("lena", "Лена", "scan.edf", new MemoryStream("%PDF-1.7 report"u8.ToArray()), "");
         var sent = door.Conclude(study.Card!.Id, "Альфа сохранена.");
         var second = door.Conclude(study.Card.Id, "Другой текст.");
         var card = door.List("yan", DoorRole.Doctor)[0];
 
         Assert.Equal("night.EDF", study.Card.FileName);
         Assert.Equal(StudyFault.Type, again.Fault);
+        Assert.Equal(StudyFault.Type, renamed.Fault);
+        Assert.Single(door.List("yan", DoorRole.Doctor));
         Assert.Equal(StudyFault.None, sent);
         Assert.Equal(StudyFault.Closed, second);
         Assert.Equal("Альфа сохранена.", card.Conclusion);
@@ -99,19 +102,19 @@ public class StudyStoreTests
     {
         using var door = Open();
         door.Register("Лена", "lena", "password-client-9");
-        using var missingSex = new MemoryStream("edf-bytes"u8.ToArray());
+        using var missingSex = new MemoryStream("0       edf-bytes"u8.ToArray());
         var noSex = door.Submit("lena", "Лена", "night.edf", missingSex, "", sex: "");
-        using var missingMonths = new MemoryStream("edf-bytes"u8.ToArray());
+        using var missingMonths = new MemoryStream("0       edf-bytes"u8.ToArray());
         var noMonths = door.Submit("lena", "Лена", "night.edf", missingMonths, "", ageYears: 1);
-        using var badMonths = new MemoryStream("edf-bytes"u8.ToArray());
+        using var badMonths = new MemoryStream("0       edf-bytes"u8.ToArray());
         var months = door.Submit("lena", "Лена", "night.edf", badMonths, "", ageYears: 0, ageMonths: 14);
-        using var grown = new MemoryStream("edf-bytes"u8.ToArray());
+        using var grown = new MemoryStream("0       edf-bytes"u8.ToArray());
         var adult = door.Submit("lena", "Лена", "night.edf", grown, "", ageYears: 34, ageMonths: 5, diagnosis: "  проверка  ");
-        using var baby = new MemoryStream("edf-bytes"u8.ToArray());
+        using var baby = new MemoryStream("0       edf-bytes"u8.ToArray());
         var child = door.Submit("lena", "Лена", "night.edf", baby, "", sex: "Женский", ageYears: 1, ageMonths: 3);
         var token = door.CreateSendingInvite(Now);
         door.AcceptSending(token, "clinic", "password-cabinet-9", "Клиника Сон");
-        using var orgFile = new MemoryStream("edf-bytes"u8.ToArray());
+        using var orgFile = new MemoryStream("0       edf-bytes"u8.ToArray());
         var org = door.Submit("clinic", "Лена", "night.edf", orgFile, "", ageYears: 0, ageMonths: 8);
 
         Assert.Equal(StudyFault.Sex, noSex.Fault);
@@ -172,8 +175,9 @@ public class StudyStoreTests
             string sex = "Мужской",
             int ageYears = 30,
             int? ageMonths = null,
-            string diagnosis = "") =>
-            door.SubmitStudy(login, name, fileName, content, note, Now, sex, ageYears, ageMonths, diagnosis);
+            string diagnosis = "",
+            bool forSelf = false) =>
+            door.SubmitStudy(login, name, fileName, content, note, Now, sex, ageYears, ageMonths, diagnosis, forSelf);
 
         public string CreateSendingInvite(DateTimeOffset now) => door.CreateInvite(now, DoorRole.Sender);
 

@@ -56,14 +56,15 @@ public sealed class PracticeDoor
         string sex,
         int ageYears,
         int? ageMonths,
-        string diagnosis)
+        string diagnosis,
+        bool forSelf = false)
     {
         var account = store.Named(clientLogin);
         var senderName = account?.Role == DoorRole.Sender ? account.Name : "";
         var result = studies.Add(clientLogin, clientName, fileName, content, note, now, senderName, sex, ageYears, ageMonths, diagnosis);
         if (result.Fault == StudyFault.None && result.Card is not null)
             Measure(result.Card.Id);
-        if (result.Fault == StudyFault.None && account?.Role == DoorRole.Client)
+        if (forSelf && result.Fault == StudyFault.None && account?.Role == DoorRole.Client)
             store.RememberName(clientLogin, clientName, now);
         return result;
     }
@@ -116,6 +117,16 @@ public sealed class PracticeDoor
 
     public (Stream Stream, string FileName)? OpenStudy(string id, string login, DoorRole role) =>
         studies.Open(id, login, role);
+
+    public StudyFault StartVideo(string id, string login, DoorRole role, string fileName, long total) =>
+        role is DoorRole.Client or DoorRole.Sender ? studies.StartVideo(id, login, role, fileName, total) : StudyFault.Missing;
+
+    public VideoProgress? Video(string id, string login, DoorRole role) => studies.Video(id, login, role);
+
+    public (StudyFault Fault, VideoProgress Progress) AppendVideo(string id, string login, DoorRole role, long offset, ReadOnlySpan<byte> chunk) =>
+        role is DoorRole.Client or DoorRole.Sender ? studies.AppendVideo(id, login, role, offset, chunk) : (StudyFault.Missing, default);
+
+    public (Stream Stream, string ContentType)? OpenVideo(string id, string login, DoorRole role) => studies.OpenVideo(id, login, role);
 
     public StudyFault AcceptPrivate(string id, int rubles, int waitMinutes, DateTimeOffset now)
     {
