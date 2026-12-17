@@ -316,10 +316,26 @@ html, body {
     display: flex;
     align-items: center;
     gap: 10px;
-    min-width: 0;
+    flex: 1 1 0;
+    min-width: min(100%, 12rem);
+    max-width: 100%;
+    overflow: hidden;
 }
 
-.file-name,
+.file-slot .tool {
+    flex: none;
+}
+
+.file-name {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .tape-facts {
     min-width: 0;
     overflow: hidden;

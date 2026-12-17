@@ -53,7 +53,7 @@ app.Use(async (context, next) =>
     context.Response.OnStarting(() =>
     {
         var name = context.Request.Path.Value ?? "";
-        if (name is "/" or "/index.html"
+        if (name is "/" or "/index.html" or "/css/app.css"
             || name.Contains("blazor.boot", StringComparison.Ordinal)
             || name.Contains("blazor.webassembly", StringComparison.Ordinal))
             context.Response.Headers.CacheControl = "no-cache";
