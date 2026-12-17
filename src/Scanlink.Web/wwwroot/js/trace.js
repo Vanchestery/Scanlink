@@ -972,6 +972,7 @@ function drawPaper(ctx, size, frame) {
     ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = "#f3edd6";
     ctx.fillRect(0, 0, width, height);
+    drawProbeCaption(ctx, size, frame);
 
     const seconds = frame.visibleSeconds;
     const step = seconds > 40 ? 5 : 1;
@@ -1278,6 +1279,45 @@ function probeSpan(frame, width, probe) {
     };
 }
 
+function drawProbeCaption(ctx, size, frame) {
+    if (!probes.length || !frame.visibleSeconds) {
+        return;
+    }
+
+    const { width } = size;
+    const band = 18;
+    ctx.save();
+    ctx.font = "12px Segoe UI, sans-serif";
+    ctx.textBaseline = "middle";
+    probes.forEach((probe, index) => {
+        const span = probeSpan(frame, width, probe);
+        if (span.right - span.left < 0.5) {
+            return;
+        }
+
+        const color = probeColor(index);
+        ctx.fillStyle = color + "55";
+        ctx.fillRect(span.left, 0, span.right - span.left, band);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(span.left, 0, span.right - span.left, band);
+        ctx.clip();
+        const text = probe.name;
+        const tw = ctx.measureText(text).width;
+        let x = Math.max(span.left + 6, 6);
+        if (x + tw > span.right - 4) {
+            x = Math.max(span.left + 4, span.right - tw - 4);
+        }
+        ctx.fillStyle = "rgba(255, 252, 245, 0.94)";
+        ctx.fillRect(x - 3, 3, tw + 6, band - 6);
+        ctx.fillStyle = color;
+        ctx.textAlign = "left";
+        ctx.fillText(text, x, band / 2);
+        ctx.restore();
+    });
+    ctx.restore();
+}
+
 function drawProbes(ctx, size, frame) {
     if (!probes.length || !frame.visibleSeconds) {
         return;
@@ -1573,7 +1613,22 @@ export function setSheet(seconds) {
     }
 }
 
+let studyDrag = false;
+let studyFrame = null;
+
+function studyShown(frame, input) {
+    if (studyDrag && input) {
+        const live = Number(input.value);
+        if (Number.isFinite(live)) {
+            return live;
+        }
+    }
+
+    return numberOf(frame, "shownSeconds", "ShownSeconds");
+}
+
 export function drawStudyScale(canvas, frame) {
+    studyFrame = frame;
     adoptProbes(frame);
     const duration = frame.totalSeconds || frame.TotalSeconds || 0;
     const dpr = window.devicePixelRatio || 1;
@@ -1604,7 +1659,8 @@ export function drawStudyScale(canvas, frame) {
         });
     }
 
-    const shown = numberOf(frame, "shownSeconds", "ShownSeconds");
+    const input = canvas.parentElement.querySelector("input.scrub");
+    const shown = studyShown(frame, input);
     const view = numberOf(frame, "viewSeconds", "ViewSeconds") || numberOf(frame, "visibleSeconds", "VisibleSeconds");
     let windowPx = 48;
     if (duration > 0 && view > 0) {
@@ -1618,11 +1674,10 @@ export function drawStudyScale(canvas, frame) {
         ctx.strokeRect(x + 0.5, 1.5, Math.max(1, w - 1), height - 3);
     }
 
-    const input = canvas.parentElement.querySelector("input.scrub");
     if (input) {
         input.style.setProperty("--window", Math.round(windowPx) + "px");
     }
-    watchStudyTip(input, duration);
+    watchStudyTip(input, duration, view);
 }
 
 function probeAtStudy(duration, width, x) {
@@ -1641,17 +1696,34 @@ function probeAtStudy(duration, width, x) {
     return null;
 }
 
-function watchStudyTip(input, duration) {
+function watchStudyTip(input, duration, view) {
     if (!input) {
         return;
     }
 
     input.dataset.studyDuration = String(duration);
+    input.dataset.studyView = String(view || 0);
     if (input.dataset.studyTip) {
         return;
     }
 
     input.dataset.studyTip = "1";
+    input.addEventListener("pointerdown", () => {
+        studyDrag = true;
+    });
+    window.addEventListener("pointerup", () => {
+        studyDrag = false;
+    });
+    window.addEventListener("pointercancel", () => {
+        studyDrag = false;
+    });
+    input.addEventListener("input", () => {
+        const canvas = input.parentElement && input.parentElement.querySelector("canvas");
+        if (!canvas || !studyFrame) {
+            return;
+        }
+        drawStudyScale(canvas, studyFrame);
+    });
     input.addEventListener("mousemove", (event) => {
         const width = input.getBoundingClientRect().width || 1;
         const duration = Number(input.dataset.studyDuration) || 0;

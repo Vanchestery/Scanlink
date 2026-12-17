@@ -67,7 +67,6 @@ public partial class Viewer : ComponentBase
     private ElementReference stage;
     private ElementReference paper;
     private ElementReference canvas;
-    private ElementReference probeLane;
     private ElementReference timebar;
     private ElementReference rulerCanvas;
     private ElementReference studyScale;
@@ -89,6 +88,8 @@ public partial class Viewer : ComponentBase
     private const int AlignEnd = 1;
     private const int AlignMiddle = 2;
     private bool playing;
+    private int slideGeneration;
+    private bool slideBusy;
     private bool aeegOn;
     private bool aeegBusy;
     private int aeegTicket;
@@ -440,7 +441,7 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=34");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=35");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
             await ApplyStudyVideo();
@@ -1016,16 +1017,41 @@ public partial class Viewer : ComponentBase
         await DrawCore();
     }
 
-    private async Task Slide(ChangeEventArgs args)
+    private void Slide(ChangeEventArgs args)
     {
         if (!double.TryParse(args.Value?.ToString(), NumberStyles.Float, invariant, out var value))
             return;
         // Playback rewrites the range every frame. That echo is the playhead itself.
         if (playing && Math.Abs(value - viewStart) < 0.5)
             return;
-        await StopPlayback();
         viewStart = Clamp(value);
-        await FollowView();
+        var generation = ++slideGeneration;
+        if (slideBusy)
+            return;
+        slideBusy = true;
+        _ = RunSlide(generation);
+    }
+
+    private async Task RunSlide(int generation)
+    {
+        try
+        {
+            await StopPlayback();
+            while (true)
+            {
+                var seen = slideGeneration;
+                await FollowView();
+                if (seen == slideGeneration)
+                    return;
+            }
+        }
+        finally
+        {
+            if (generation == slideGeneration)
+                slideBusy = false;
+            else
+                _ = RunSlide(slideGeneration);
+        }
     }
 
     private async Task TogglePlayback()
@@ -1698,8 +1724,7 @@ public partial class Viewer : ComponentBase
             changed = true;
         }
 
-        var lane = HasProbes ? ProbeLanePx + ProbeLaneGapPx : 0;
-        var nextPitch = ChannelPitch.Fit(Math.Max(0, stageHeight - lane), Shown.Count());
+        var nextPitch = ChannelPitch.Fit(stageHeight, Shown.Count());
         if (Math.Abs(nextPitch - pitchPx) > 0.1)
         {
             pitchPx = nextPitch;
@@ -1866,7 +1891,7 @@ public partial class Viewer : ComponentBase
         var metas = new PaintMeta[waves.Length];
         for (var i = 0; i < waves.Length; i++)
         {
-            if (ticket != stripTicket)
+            if (ticket != stripTicket || Math.Abs(Clamp(viewStart) - origin) > 0.02)
                 return;
             var samples = ReadLead(waves[i], filter, readStart, readSeconds);
             var (from, count) = TapeTiles.Slice(readStart, origin, span, waves[i].SampleRateHz, samples.Length);
@@ -1883,7 +1908,7 @@ public partial class Viewer : ComponentBase
             };
         }
 
-        if (ticket != stripTicket)
+        if (ticket != stripTicket || Math.Abs(Clamp(viewStart) - origin) > 0.02)
             return;
 
         var frame = new DrawFrame
@@ -1911,13 +1936,14 @@ public partial class Viewer : ComponentBase
             canvas,
             string.IsNullOrEmpty(rulerCanvas.Id) ? null : rulerCanvas,
             string.IsNullOrEmpty(studyScale.Id) ? null : studyScale,
-            string.IsNullOrEmpty(probeLane.Id) ? null : probeLane,
+            null,
             frame,
             packed,
             metas,
             CurrentMark());
         if (ticket != stripTicket)
             return;
+        paintedProbes = probeMarks.Length;
         stripOrigin = origin;
         stripSpan = span;
         if (!string.IsNullOrEmpty(stage.Id) && !string.IsNullOrEmpty(timebar.Id))
@@ -2072,8 +2098,7 @@ public partial class Viewer : ComponentBase
                 return;
             stripOrigin = origin;
             stripSpan = span;
-            if (HasProbes && !string.IsNullOrEmpty(probeLane.Id))
-                await module.InvokeVoidAsync("drawProbeLane", probeLane, frame);
+            paintedProbes = probeMarks.Length;
             if (!string.IsNullOrEmpty(rulerCanvas.Id))
                 await module.InvokeVoidAsync("drawRuler", rulerCanvas, frame);
             if (!string.IsNullOrEmpty(studyScale.Id))
@@ -2122,6 +2147,7 @@ public partial class Viewer : ComponentBase
         viewStart = 0;
         stripOrigin = -1;
         stripSpan = 0;
+        paintedProbes = 0;
         playing = false;
         playGeneration++;
         if (videoSeconds is not null)
@@ -2208,6 +2234,7 @@ public partial class Viewer : ComponentBase
         if (reportPreparing)
             BeginRhythm();
         await InvokeAsync(StateHasChanged);
+        RequestProbeInk();
     }
 
     private async Task FinishIncoming(DownloadHold download, int generation)
@@ -2876,13 +2903,7 @@ public partial class Viewer : ComponentBase
 
     private const int ProbeLanePx = 22;
 
-    private const int ProbeLaneGapPx = 8;
-
-    private bool HasProbes => probeMarks.Length > 0;
-
-    private string ProbeLaneStyle => $"height:{ProbeLanePx.ToString(invariant)}px";
-
-    private string ProbeGapStyle => $"height:{(ProbeLanePx + ProbeLaneGapPx).ToString(invariant)}px";
+    private int paintedProbes;
 
     private ProbeSpan[] probeMarks = [];
 
@@ -3400,6 +3421,7 @@ public partial class Viewer : ComponentBase
         {
             scaleQueued = true;
             await InvokeAsync(StateHasChanged);
+            RequestProbeInk();
         }
         catch (ObjectDisposedException)
         {
@@ -3407,6 +3429,13 @@ public partial class Viewer : ComponentBase
         catch (JSException)
         {
         }
+    }
+
+    private void RequestProbeInk()
+    {
+        if (probeMarks.Length == paintedProbes)
+            return;
+        _ = DrawCore(quiet: true);
     }
 
     private async Task PaintScale()

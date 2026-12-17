@@ -245,10 +245,6 @@
             {
                 <div class="sheet">
                     <div class="labels">
-                        @if (HasProbes)
-                        {
-                            <div class="probe-gap" style="@ProbeGapStyle"></div>
-                        }
                         @foreach (var lead in Shown)
                         {
                             <div class="label @(IsPoly(lead) ? "poly" : null)" style="@LabelStyle" title="@LeadTitle(lead)">
@@ -261,10 +257,6 @@
                         }
                     </div>
                     <div class="paper" @ref="paper">
-                        @if (HasProbes)
-                        {
-                            <canvas class="probe-lane" style="@ProbeLaneStyle" @ref="probeLane"></canvas>
-                        }
                         <canvas class="@((rulerOn || labelOn) ? "ruler" : null)" @ref="canvas"
                                 @onpointerdown="PointerDown"
                                 @onpointermove="PointerMove"
