@@ -484,6 +484,139 @@ export function clearPlayhead() {
     playheadSeconds = null;
 }
 
+let glide = null;
+let glideDotnet = null;
+let aimSeconds = NaN;
+let motion = 1;
+let stripCache = [];
+let stripEpoch = 0;
+let studyScaleCanvas = null;
+let studyFrame = null;
+let stripAskedAt = 0;
+
+export function bindGlide(dotnet) {
+    glideDotnet = dotnet;
+}
+
+export function playFrom(start, max) {
+    stopGlide();
+    const origin = Number(start) || 0;
+    motion = 1;
+    aimSeconds = origin;
+    glide = {
+        origin,
+        elapsed: 0,
+        max: Number(max) || 0,
+        last: 0,
+        lastUi: 0,
+        raf: 0,
+    };
+    glide.raf = requestAnimationFrame(glideFrame);
+}
+
+export function stopGlide() {
+    if (glide && glide.raf) {
+        cancelAnimationFrame(glide.raf);
+    }
+    glide = null;
+}
+
+export function forgetStrips() {
+    retireStrips();
+}
+
+export function dropStrips() {
+    stopGlide();
+    retireStrips();
+    playheadSeconds = null;
+    aimSeconds = NaN;
+}
+
+function retireStrips() {
+    stripEpoch++;
+    stripCache = [];
+    strip = null;
+}
+
+function glideFrame(now) {
+    if (!glide) {
+        return;
+    }
+
+    if (!glide.last) {
+        glide.last = now;
+    }
+    let step = (now - glide.last) / 1000;
+    glide.last = now;
+    if (!(step > 0)) {
+        step = 0;
+    }
+    // A paint that blocks the frame must not skip the tape forward.
+    if (step > 0.034) {
+        step = 0.034;
+    }
+    glide.elapsed += step;
+    let start = glide.origin + glide.elapsed;
+    if (start >= glide.max - 0.001) {
+        start = glide.max;
+        notePlayhead(start);
+        aimSeconds = start;
+        revealExact(start);
+        const dotnet = glideDotnet;
+        glide = null;
+        if (dotnet) {
+            dotnet.invokeMethodAsync("OnGlide", start, true).catch(() => { });
+        }
+        return;
+    }
+
+    notePlayhead(start);
+    aimSeconds = start;
+    if (!revealExact(start)) {
+        glide.elapsed -= step;
+        start = glide.origin + glide.elapsed;
+        notePlayhead(start);
+        aimSeconds = start;
+        askStrip();
+    } else if (nearStripEdge(start)) {
+        askStrip();
+    }
+
+    if (now - glide.lastUi >= 200) {
+        glide.lastUi = now;
+        if (glideDotnet) {
+            glideDotnet.invokeMethodAsync("OnGlide", start, false).catch(() => { });
+        }
+    }
+    glide.raf = requestAnimationFrame(glideFrame);
+}
+
+function askStrip() {
+    const now = performance.now();
+    if (now - stripAskedAt < 280 || !glideDotnet) {
+        return;
+    }
+    stripAskedAt = now;
+    const start = Number.isFinite(aimSeconds) ? aimSeconds : 0;
+    glideDotnet.invokeMethodAsync("OnGlideNeed", start).catch(() => { });
+}
+
+export function wheelTo(start) {
+    const next = Number(start);
+    if (!Number.isFinite(next)) {
+        return false;
+    }
+    if (Number.isFinite(aimSeconds) && Math.abs(next - aimSeconds) > 1e-4) {
+        motion = next > aimSeconds ? 1 : -1;
+    }
+    aimSeconds = next;
+    if (revealExact(next)) {
+        return true;
+    }
+    holdEdge(next);
+    return false;
+}
+
 export function busy(on) {
     document.querySelector(".busy")?.classList.toggle("on", !!on);
 }
@@ -661,11 +794,111 @@ export function showCross(span) {
 }
 
 export function reveal(startSeconds) {
-    if (!strip || !cachedCanvas) {
+    const start = Number(startSeconds);
+    if (Number.isFinite(start)) {
+        aimSeconds = start;
+    }
+    return revealExact(start);
+}
+
+function revealExact(start) {
+    if (!cachedCanvas || !Number.isFinite(start)) {
         return false;
     }
 
-    return revealAt(cachedCanvas, Number(startSeconds));
+    const hit = stripFor(start);
+    if (!hit) {
+        return false;
+    }
+
+    strip = hit;
+    return revealAt(cachedCanvas, start, false);
+}
+
+function holdEdge(start) {
+    let best = null;
+    let bestDist = Infinity;
+    stripCache.forEach((item) => {
+        const frame = item.frame;
+        const end = frame.startSeconds + frame.visibleSeconds;
+        const min = frame.startSeconds;
+        const max = Math.max(min, end - item.viewSeconds);
+        const clamped = Math.min(Math.max(start, min), max);
+        const dist = Math.abs(clamped - start);
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = { item, clamped };
+        }
+    });
+    if (!best || !cachedCanvas) {
+        return;
+    }
+    strip = best.item;
+    revealAt(cachedCanvas, best.clamped, true);
+}
+
+function covers(entry, start) {
+    if (!entry || !Number.isFinite(start)) {
+        return false;
+    }
+    const frame = entry.frame;
+    const end = frame.startSeconds + frame.visibleSeconds;
+    return start >= frame.startSeconds - 0.03 && start + entry.viewSeconds <= end + 0.08;
+}
+
+function stripFor(start) {
+    let best = null;
+    let bestRoom = -Infinity;
+    stripCache.forEach((item) => {
+        if (!covers(item, start)) {
+            return;
+        }
+        const end = item.frame.startSeconds + item.frame.visibleSeconds;
+        const room = Math.min(start - item.frame.startSeconds, end - (start + item.viewSeconds));
+        if (room > bestRoom) {
+            bestRoom = room;
+            best = item;
+        }
+    });
+    return best;
+}
+
+function nearStripEdge(start) {
+    const entry = stripFor(start);
+    if (!entry) {
+        return true;
+    }
+    const frame = entry.frame;
+    const end = frame.startSeconds + frame.visibleSeconds;
+    const before = start - frame.startSeconds;
+    const after = end - (start + entry.viewSeconds);
+    const margin = entry.viewSeconds * 1.05;
+    return motion < 0 ? before < margin : after < margin;
+}
+
+function rememberStrip(entry) {
+    stripCache.push(entry);
+    const aim = Number.isFinite(aimSeconds) ? aimSeconds : entry.shown;
+    stripCache.sort((left, right) => {
+        const leftMid = left.frame.startSeconds + left.frame.visibleSeconds / 2;
+        const rightMid = right.frame.startSeconds + right.frame.visibleSeconds / 2;
+        return Math.abs(leftMid - aim) - Math.abs(rightMid - aim);
+    });
+    stripCache = stripCache.slice(0, 3);
+}
+
+function coveredAim(entry) {
+    if (covers(entry, playheadSeconds)) {
+        return playheadSeconds;
+    }
+    if (covers(entry, aimSeconds)) {
+        return aimSeconds;
+    }
+    const live = Number.isFinite(aimSeconds) ? aimSeconds : strip && strip.shown;
+    if (!strip || !covers(strip, live)) {
+        return entry.shown;
+    }
+    return null;
 }
 
 let draft = null;
@@ -732,7 +965,8 @@ export function beginDraft(canvas, frame) {
         notes: readNotes(frame),
     };
     drawPaper(ctx, size, draftFrame);
-    draft = { buffer, ctx, size, frame: draftFrame };
+    const breaks = (frame && (frame.breaks || frame.Breaks)) || [];
+    draft = { buffer, ctx, size, frame: draftFrame, breaks, epoch: stripEpoch };
 }
 
 export function draftChannel(index, lower, upper, unitsPerMm, clip, color) {
@@ -778,15 +1012,19 @@ export function paintPacked(canvas, ruler, scale, lane, frame, packed, metas, ma
             Boolean(meta.clip ?? meta.Clip),
             meta.color || meta.Color || "");
     }
+    if (scale) {
+        studyScaleCanvas = scale;
+    }
     commitDraft(canvas, mark || null);
+    const packedView = liveFrame(frame);
     if (ruler) {
-        drawRuler(ruler, frame);
+        drawRuler(ruler, packedView);
     }
     if (lane) {
-        drawProbeLane(lane, frame);
+        drawProbeLane(lane, packedView);
     }
     if (scale) {
-        drawStudyScale(scale, frame);
+        drawStudyScale(scale, packedView);
     }
 }
 
@@ -817,13 +1055,24 @@ export async function paintWindow(canvas, ruler, scale, frame, order, mark) {
             lead.color || lead.Color || "");
         draft.frame.channels[index] = { clip };
     });
+    if (scale) {
+        studyScaleCanvas = scale;
+    }
     commitDraft(canvas, mark || null);
+    const windowView = liveFrame(frame);
     if (ruler) {
-        drawRuler(ruler, frame);
+        drawRuler(ruler, windowView);
     }
     if (scale) {
-        drawStudyScale(scale, frame);
+        drawStudyScale(scale, windowView);
     }
+}
+
+function liveFrame(frame) {
+    const start = strip && Number.isFinite(strip.shown)
+        ? strip.shown
+        : numberOf(frame, "shownSeconds", "ShownSeconds");
+    return Object.assign({}, frame, { shownSeconds: start, ShownSeconds: start });
 }
 
 async function loadWindowBytes(order) {
@@ -1221,9 +1470,12 @@ export function commitDraft(canvas, mark) {
         return;
     }
 
-    const { buffer, ctx, size, frame } = draft;
+    const { buffer, ctx, size, frame, breaks, epoch } = draft;
     frame.mark = mark || null;
     draft = null;
+    if (epoch !== stripEpoch) {
+        return;
+    }
     drawBreaks(ctx, size, frame);
     drawProbes(ctx, size, frame);
     drawNotes(ctx, size, frame);
@@ -1231,7 +1483,7 @@ export function commitDraft(canvas, mark) {
     cachedFrame = frame;
     const viewSeconds = numberOf(frame, "viewSeconds", "ViewSeconds") || frame.visibleSeconds;
     const shown = numberOf(frame, "shownSeconds", "ShownSeconds");
-    strip = {
+    const entry = {
         buffer,
         size,
         frame,
@@ -1240,14 +1492,15 @@ export function commitDraft(canvas, mark) {
         shown,
         mark: frame.mark,
         cross: null,
+        breaks: breaks || [],
     };
-    const end = frame.startSeconds + frame.visibleSeconds;
-    const head = Number.isFinite(playheadSeconds)
-        && playheadSeconds >= frame.startSeconds - 0.03
-        && playheadSeconds + viewSeconds <= end + 0.08
-        ? playheadSeconds
-        : shown;
-    revealAt(canvas, head);
+    rememberStrip(entry);
+    const head = coveredAim(entry);
+    if (head === null) {
+        return;
+    }
+    strip = entry;
+    revealAt(canvas, head, false);
 }
 
 export function draw(canvas, frame) {
@@ -1280,7 +1533,7 @@ function asView(frame, startSeconds) {
     });
 }
 
-function revealAt(canvas, startSeconds) {
+function revealAt(canvas, startSeconds, hold) {
     if (!strip || !Number.isFinite(startSeconds)) {
         return false;
     }
@@ -1348,6 +1601,10 @@ function revealAt(canvas, startSeconds) {
     view.ViewSeconds = 0;
     view.mark = strip.mark;
     view.cross = strip.cross;
+    if (strip.breaks && strip.breaks.length) {
+        view.breaks = strip.breaks;
+        view.Breaks = strip.breaks;
+    }
     ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
     drawCalipers(ctx, viewSize, view);
     drawMark(ctx, viewSize, view);
@@ -1360,7 +1617,20 @@ function revealAt(canvas, startSeconds) {
     if (probeCanvas) {
         drawProbeLane(probeCanvas, view);
     }
+    if (!hold) {
+        panChrome(startSeconds);
+    }
     return true;
+}
+
+function panChrome(startSeconds) {
+    if (!studyScaleCanvas || !studyFrame || studyDrag) {
+        return;
+    }
+    drawStudyScale(studyScaleCanvas, Object.assign({}, studyFrame, {
+        shownSeconds: startSeconds,
+        ShownSeconds: startSeconds,
+    }));
 }
 
 function channelCount(frame) {
@@ -2099,7 +2369,6 @@ export function setSheet(seconds) {
 }
 
 let studyDrag = false;
-let studyFrame = null;
 
 function studyShown(frame, input) {
     if (studyDrag && input) {

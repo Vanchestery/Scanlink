@@ -107,8 +107,9 @@ public partial class Viewer : ComponentBase
 
     private bool AeegVisible => aeegPinned || aeegHover;
     private int playGeneration;
-    private double playOriginEeg;
-    private long playOriginMs;
+    private DotNetObjectReference<Viewer>? glideRef;
+    private int stripWant;
+    private int glideDirection = 1;
     private string? watchedPaperId;
     private EdfRecording? recording;
     private IDisposable? held;
@@ -446,9 +447,11 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=37");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=38");
             resizeRef = DotNetObjectReference.Create(this);
+            glideRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
+            await module.InvokeVoidAsync("bindGlide", glideRef);
             await ApplyStudyVideo();
         }
 
@@ -1069,72 +1072,26 @@ public partial class Viewer : ComponentBase
             await StartPlayback();
     }
 
-    private Task StartPlayback()
+    private async Task StartPlayback()
     {
         if (playing || recording is null || module is null)
-            return Task.CompletedTask;
+            return;
         if (viewStart >= MaxStart - 0.02)
             viewStart = 0;
         playing = true;
-        var generation = ++playGeneration;
-        playOriginEeg = viewStart;
-        playOriginMs = Environment.TickCount64;
-        _ = RunPlayback(generation);
-        return InvokeAsync(StateHasChanged);
-    }
-
-    private async Task RunPlayback(int generation)
-    {
+        glideDirection = 1;
+        playGeneration++;
         try
         {
-            if (module is not null)
-                await module.InvokeVoidAsync("playVideo");
-            long lastSeek = 0;
-            while (playing && generation == playGeneration && recording is not null)
-            {
-                var elapsed = (Environment.TickCount64 - playOriginMs) / 1000d;
-                var next = playOriginEeg + elapsed;
-                if (next >= MaxStart - 0.001)
-                {
-                    viewStart = MaxStart;
-                    await RevealPlayhead();
-                    await StopPlayback();
-                    return;
-                }
-
-                viewStart = Clamp(next);
-                var shown = await RevealPlayhead();
-                if (!shown)
-                {
-                    playOriginMs = Environment.TickCount64;
-                    playOriginEeg = viewStart;
-                    if (!stripLock)
-                        _ = EnsureStrip(quiet: true);
-                }
-                else if (StripNearEdge() && !stripLock)
-                {
-                    _ = EnsureStrip(quiet: true);
-                }
-
-                var now = Environment.TickCount64;
-                if (module is not null && now - lastSeek >= 200)
-                {
-                    lastSeek = now;
-                    _ = module.InvokeVoidAsync("seekVideo", viewStart);
-                }
-
-                await InvokeAsync(StateHasChanged);
-                if (module is not null)
-                    await module.InvokeVoidAsync("breathe");
-                else
-                    await Task.Delay(16);
-            }
+            await module.InvokeVoidAsync("playVideo");
+            await module.InvokeVoidAsync("playFrom", viewStart, MaxStart);
         }
-        catch (Exception)
+        catch (JSException)
         {
-            if (generation == playGeneration && playing)
-                await StopPlayback();
+            playing = false;
         }
+
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task<bool> RevealPlayhead()
@@ -1161,6 +1118,7 @@ public partial class Viewer : ComponentBase
         {
             try
             {
+                await module.InvokeVoidAsync("stopGlide");
                 await module.InvokeVoidAsync("clearPlayhead");
             }
             catch (JSException)
@@ -1173,6 +1131,41 @@ public partial class Viewer : ComponentBase
 
         if (was)
             await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnGlide(double start, bool done)
+    {
+        if (!playing || recording is null)
+            return;
+        viewStart = done ? MaxStart : Clamp(start);
+        if (done)
+        {
+            await RevealPlayhead();
+            await StopPlayback();
+            return;
+        }
+
+        if (module is not null)
+            _ = module.InvokeVoidAsync("seekVideo", viewStart);
+        try
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    [JSInvokable]
+    public void OnGlideNeed(double start)
+    {
+        if (!playing || recording is null)
+            return;
+        viewStart = Clamp(start);
+        glideDirection = 1;
+        if (GlideNeedsStrip())
+            KickStrip();
     }
 
     [JSInvokable]
@@ -1403,11 +1396,27 @@ public partial class Viewer : ComponentBase
         var delta = Math.Abs(args.DeltaX) > Math.Abs(args.DeltaY) ? args.DeltaX : args.DeltaY;
         if (Math.Abs(delta) < 1)
             return;
-        await StopPlayback();
+        if (playing)
+            await StopPlayback();
         await ClearCross();
         waveTip = null;
+        glideDirection = delta > 0 ? 1 : -1;
         viewStart = Clamp(viewStart + delta / 100d * VisibleSeconds * 0.12);
-        await FollowView();
+        var shown = false;
+        if (module is not null)
+        {
+            try
+            {
+                shown = await module.InvokeAsync<bool>("wheelTo", viewStart);
+            }
+            catch (JSException)
+            {
+                shown = false;
+            }
+        }
+
+        if (!shown || GlideNeedsStrip())
+            KickStrip();
         await InvokeAsync(StateHasChanged);
     }
 
@@ -1799,6 +1808,7 @@ public partial class Viewer : ComponentBase
             return;
 
         stripLock = true;
+        var want = stripWant;
         var instant = held is not DownloadHold hold || hold.File.Complete;
         var announce = false;
         if (!instant && windowed)
@@ -1840,7 +1850,45 @@ public partial class Viewer : ComponentBase
             stripLock = false;
             if (announce)
                 await SetBusy(false);
+            if (stripWant != want && GlideNeedsStrip())
+                _ = EnsureStrip(quiet: true);
         }
+    }
+
+    private void KickStrip()
+    {
+        stripWant++;
+        if (!stripLock)
+            _ = EnsureStrip(quiet: true);
+    }
+
+    private bool Covers(double start)
+    {
+        if (recording is null || stripSpan <= 0 || stripOrigin < 0)
+            return false;
+
+        var visible = Math.Min(VisibleSeconds, Math.Max(0.05, recording.RecordedSpanSeconds - start));
+        return start >= stripOrigin - 0.03 && start + visible <= stripOrigin + stripSpan + 0.08;
+    }
+
+    private bool GlideNeedsStrip()
+    {
+        if (recording is null)
+            return false;
+
+        var start = Clamp(viewStart);
+        if (!Covers(start))
+            return true;
+
+        var visible = VisibleSeconds;
+        var margin = visible * (playing ? 1.05 : 1.15);
+        var before = start - stripOrigin;
+        var shown = Math.Min(visible, Math.Max(0, recording.RecordedSpanSeconds - start));
+        var after = stripOrigin + stripSpan - (start + shown);
+        var canBack = glideDirection < 0 && stripOrigin > 0.05;
+        var canForward = (playing || glideDirection >= 0)
+            && stripOrigin + stripSpan < recording.RecordedSpanSeconds - 0.05;
+        return (canBack && before < margin) || (canForward && after < margin);
     }
 
     private async Task Breathe(bool force = false)
@@ -1875,21 +1923,22 @@ public partial class Viewer : ComponentBase
 
     private async Task DrawWindow(int ticket)
     {
-        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || !TryScreen(out var origin, out var span))
+        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || !TryGlide(out var origin, out var span))
             return;
 
         var filter = new DisplayFilter(highPass, lowPass, notchHz);
         var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
         var readStart = Math.Max(0, origin - pad);
         var readSeconds = Math.Max(0.05, Math.Min(recording.RecordedSpanSeconds, origin + span + pad) - readStart);
-        if (ticket != stripTicket || Math.Abs(Clamp(viewStart) - origin) > 0.02)
+        if (ticket != stripTicket)
             return;
 
         var waves = Shown.ToArray();
         if (waves.Length == 0)
             return;
 
-        var columns = Math.Max(1, paperWidth);
+        var visible = VisibleSeconds;
+        var columns = Math.Max(1, (int)Math.Round(paperWidth * span / Math.Max(visible, 0.05)));
         var onPage = held is LocalSlice || (windowed && !string.IsNullOrEmpty(StudyId));
         byte[]? packed = null;
         PaintMeta[]? metas = null;
@@ -1899,7 +1948,7 @@ public partial class Viewer : ComponentBase
             metas = new PaintMeta[waves.Length];
             for (var i = 0; i < waves.Length; i++)
             {
-                if (ticket != stripTicket || Math.Abs(Clamp(viewStart) - origin) > 0.02)
+                if (ticket != stripTicket)
                     return;
                 var samples = ReadLead(waves[i], filter, readStart, readSeconds);
                 var (from, count) = TapeTiles.Slice(readStart, origin, span, waves[i].SampleRateHz, samples.Length);
@@ -1916,7 +1965,7 @@ public partial class Viewer : ComponentBase
                 };
             }
 
-            if (ticket != stripTicket || Math.Abs(Clamp(viewStart) - origin) > 0.02)
+            if (ticket != stripTicket)
                 return;
         }
 
@@ -1927,8 +1976,8 @@ public partial class Viewer : ComponentBase
             PitchPx = pitchPx,
             StartSeconds = origin,
             VisibleSeconds = span,
-            ViewSeconds = span,
-            ShownSeconds = origin,
+            ViewSeconds = visible,
+            ShownSeconds = Clamp(viewStart),
             StripPixels = columns,
             TraceHeight = pitchPx * waves.Length,
             Count = waves.Length,
@@ -2143,15 +2192,32 @@ public partial class Viewer : ComponentBase
         }
     }
 
-    private bool TryScreen(out double origin, out double span)
+    private bool TryGlide(out double origin, out double span)
     {
         origin = 0;
         span = 0;
         if (recording is null || paperWidth < 40)
             return false;
 
-        origin = Clamp(viewStart);
-        span = Math.Min(VisibleSeconds, Math.Max(0, recording.RecordedSpanSeconds - origin));
+        var visible = VisibleSeconds;
+        var shown = Clamp(viewStart);
+        var screens = Math.Min(4d, 8192d / paperWidth);
+        if (screens < 1)
+            screens = 1;
+        var behindShare = playing
+            ? 0.45
+            : glideDirection < 0
+                ? Math.Min(2.2, Math.Max(0, screens - 1))
+                : 1;
+        var behind = visible * behindShare;
+        origin = Math.Max(0, shown - behind);
+        span = Math.Min(Math.Max(0, recording.RecordedSpanSeconds - origin), visible * screens);
+        if (span < 0.05)
+            return false;
+
+        var covered = Math.Min(visible, Math.Max(0, recording.RecordedSpanSeconds - shown));
+        if (origin + span < shown + covered - 0.001)
+            origin = Math.Max(0, shown + covered - span);
         return span >= 0.05;
     }
 
@@ -2280,6 +2346,10 @@ public partial class Viewer : ComponentBase
 
     private void Swap(EdfRecording opened, IDisposable buffer, string name, bool remoteWindow = false)
     {
+        playing = false;
+        playGeneration++;
+        if (module is not null)
+            _ = module.InvokeVoidAsync("dropStrips");
         recording?.Dispose();
         held?.Dispose();
         recording = opened;
@@ -2292,8 +2362,6 @@ public partial class Viewer : ComponentBase
         stripOrigin = -1;
         stripSpan = 0;
         paintedProbes = 0;
-        playing = false;
-        playGeneration++;
         if (videoSeconds is not null)
         {
             videoMode = null;
@@ -2432,6 +2500,9 @@ public partial class Viewer : ComponentBase
         chunks = [];
         stripOrigin = -1;
         stripSpan = 0;
+        stripTicket++;
+        if (module is not null)
+            _ = module.InvokeVoidAsync("forgetStrips");
     }
 
     private void EnsureGrid()
@@ -3066,6 +3137,7 @@ public partial class Viewer : ComponentBase
         {
             try
             {
+                await module.InvokeVoidAsync("stopGlide");
                 await module.InvokeVoidAsync("closeVideo");
             }
             catch (JSException)
@@ -3075,6 +3147,7 @@ public partial class Viewer : ComponentBase
             await module.DisposeAsync();
         }
 
+        glideRef?.Dispose();
         resizeRef?.Dispose();
     }
 
