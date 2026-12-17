@@ -261,9 +261,96 @@ public sealed class EdfRecording : IDisposable
     }
 
     /// <summary>
-    /// Сколько байт от начала файла нужно, чтобы прочитать окно.
-    /// У сплошной записи это заголовок и блоки до конца окна.
-    /// У прерывистой время блоков лежит в аннотациях, поэтому нужен весь файл.
+    /// Подставляет уже собранную таблицу «блок → время». Дальше окно не перечитывает аннотации.
+    /// </summary>
+    public void InstallOnsets(ReadOnlySpan<double> onsets)
+    {
+        if (onsets.Length != DataRecordCount)
+            throw new ArgumentException("Число времён блоков не совпадает с записью.", nameof(onsets));
+        _onsets = onsets.ToArray();
+    }
+
+    public double[] CopyOnsets() => (double[])Onsets().Clone();
+
+    /// <summary>
+    /// Время начала блока из уже прочитанного куска. Берётся первая метка аннотации, без текста пробы.
+    /// </summary>
+    public void CollectOnsets(long sliceStart, ReadOnlySpan<byte> slice, double[] onsets)
+    {
+        if (_annotationSignals.Length == 0 || _recordSize <= 0 || slice.Length == 0 || onsets.Length < DataRecordCount)
+            return;
+
+        var signal = _annotationSignals[0];
+        var length = checked((int)((long)Signals[signal].SamplesPerRecord * _bytesPerSample));
+        if (length <= 0)
+            return;
+
+        var dataStart = _headerBytes;
+        var dataEnd = dataStart + (long)DataRecordCount * _recordSize;
+        var from = Math.Max(sliceStart, dataStart);
+        var to = Math.Min(sliceStart + slice.Length, dataEnd);
+        if (to <= from)
+            return;
+
+        var first = (int)((from - dataStart) / _recordSize);
+        var last = (int)((to - 1 - dataStart) / _recordSize);
+        for (var record = first; record <= last && record < DataRecordCount; record++)
+        {
+            var position = dataStart + (long)record * _recordSize + _signalOffset[signal];
+            var local = position - sliceStart;
+            if (local < 0 || local + length > slice.Length)
+                continue;
+            var tals = TalParser.Parse(slice.Slice((int)local, length));
+            if (tals.Count > 0)
+                onsets[record] = tals[0].OnsetSeconds;
+        }
+    }
+
+    /// <summary>Секунды, где после блока начинается дырка. Черта на шкале ставится сюда.</summary>
+    public IReadOnlyList<double> Breaks()
+    {
+        var onsets = Onsets();
+        var duration = RecordDurationSeconds;
+        var list = new List<double>();
+        if (onsets.Length == 0 || duration <= 0)
+            return list;
+        if (onsets[0] > 0.001)
+            list.Add(0);
+        for (var i = 0; i < onsets.Length - 1; i++)
+        {
+            var end = onsets[i] + duration;
+            if (onsets[i + 1] > end + 0.001)
+                list.Add(end);
+        }
+
+        return list;
+    }
+
+    /// <summary>Блоки, чьё время пересекает окно. У сплошной записи это номер по часам, у прерывистой — по таблице.</summary>
+    public (int First, int Last) RecordsOverlapping(double startSeconds, double seconds)
+    {
+        if (DataRecordCount <= 0 || RecordDurationSeconds <= 0)
+            return (0, -1);
+
+        var end = startSeconds + Math.Max(0, seconds);
+        if (Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD)
+            return DiscontinuousRecords(startSeconds, end);
+
+        var first = (int)Math.Floor(Math.Max(0, startSeconds) / RecordDurationSeconds);
+        if (first >= DataRecordCount)
+            first = DataRecordCount - 1;
+        if (first < 0)
+            first = 0;
+        var last = (int)Math.Floor((end - 1e-9) / RecordDurationSeconds);
+        if (last < first)
+            last = first;
+        if (last >= DataRecordCount)
+            last = DataRecordCount - 1;
+        return (first, last);
+    }
+
+    /// <summary>
+    /// Сколько байт от начала файла нужно, чтобы прочитать окно сплошной записи.
     /// </summary>
     public long BytesNeeded(double startSeconds, double seconds)
     {
@@ -286,25 +373,83 @@ public sealed class EdfRecording : IDisposable
     }
 
     /// <summary>
-    /// Байты, без которых это окно не прочитать. У сплошной записи это блоки окна, не весь префикс файла.
+    /// Байты, без которых это окно не прочитать. У сплошной записи это блоки окна.
+    /// У прерывистой — только блоки, чьё время попадает в окно, по таблице аннотаций.
     /// </summary>
     public (long From, long To) ByteWindow(double startSeconds, double seconds)
     {
+        if (Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD)
+            return DiscontinuousBytes(startSeconds, seconds);
+
         var to = BytesNeeded(startSeconds, seconds);
-        var continuous = Kind is not EdfFileKind.EdfPlusD and not EdfFileKind.BdfPlusD;
-        if (!continuous || _recordSize <= 0 || RecordDurationSeconds <= 0 || DataRecordCount == 0)
+        if (_recordSize <= 0 || RecordDurationSeconds <= 0 || DataRecordCount == 0)
             return (0, to);
 
-        var first = (int)Math.Floor(Math.Max(0, startSeconds) / RecordDurationSeconds);
-        if (first >= DataRecordCount)
-            first = DataRecordCount - 1;
-        if (first < 0)
-            first = 0;
-
+        var (first, _) = RecordsOverlapping(startSeconds, seconds);
         var from = _headerBytes + (long)first * _recordSize;
         if (from > to)
             from = to;
         return (from, to);
+    }
+
+    private (long From, long To) DiscontinuousBytes(double startSeconds, double seconds)
+    {
+        if (_recordSize <= 0 || RecordDurationSeconds <= 0 || DataRecordCount == 0)
+            return (0, _stream.Length);
+
+        var (first, last) = RecordsOverlapping(startSeconds, seconds);
+        if (last < first)
+            return (_headerBytes, _headerBytes);
+
+        var from = _headerBytes + (long)first * _recordSize;
+        var to = _headerBytes + (long)(last + 1) * _recordSize;
+        if (to > _stream.Length)
+            to = _stream.Length;
+        if (from > to)
+            from = to;
+        return (from, to);
+    }
+
+    private (int First, int Last) DiscontinuousRecords(double start, double end)
+    {
+        var onsets = Onsets();
+        var duration = RecordDurationSeconds;
+        var count = onsets.Length;
+        var low = 0;
+        var high = count - 1;
+        var first = count;
+        while (low <= high)
+        {
+            var mid = (low + high) / 2;
+            if (onsets[mid] + duration > start + 1e-9)
+            {
+                first = mid;
+                high = mid - 1;
+            }
+            else
+            {
+                low = mid + 1;
+            }
+        }
+
+        low = first;
+        high = count - 1;
+        var last = first - 1;
+        while (low <= high)
+        {
+            var mid = (low + high) / 2;
+            if (onsets[mid] < end - 1e-9)
+            {
+                last = mid;
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        return (first, last);
     }
 
     public void Dispose()

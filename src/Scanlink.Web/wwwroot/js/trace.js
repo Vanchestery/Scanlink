@@ -922,19 +922,28 @@ function decodeFileSignal(bytes, order, signal) {
         return samples;
     }
 
-    let first = Math.floor(start / recordSeconds);
-    if (first < 0) {
-        first = 0;
-    }
-    if (first >= records) {
-        first = records - 1;
-    }
-    let last = Math.floor((start + seconds - 1e-9) / recordSeconds);
-    if (last < first) {
-        last = first;
-    }
-    if (last >= records) {
-        last = records - 1;
+    const windowOnsets = order.onsets || order.Onsets;
+    const broken = Array.isArray(windowOnsets) && windowOnsets.length > 0;
+    let first = 0;
+    let last = -1;
+    if (broken) {
+        first = numberOf(order, "recordIndex", "RecordIndex");
+        last = first + windowOnsets.length - 1;
+    } else {
+        first = Math.floor(start / recordSeconds);
+        if (first < 0) {
+            first = 0;
+        }
+        if (first >= records) {
+            first = records - 1;
+        }
+        last = Math.floor((start + seconds - 1e-9) / recordSeconds);
+        if (last < first) {
+            last = first;
+        }
+        if (last >= records) {
+            last = records - 1;
+        }
     }
 
     const width = numberOf(order, "bytesPerSample", "BytesPerSample");
@@ -945,7 +954,7 @@ function decodeFileSignal(bytes, order, signal) {
     const signalOffset = numberOf(signal, "offset", "Offset");
     const windowEnd = start + seconds;
     for (let record = first; record <= last; record++) {
-        const recordStart = record * recordSeconds;
+        const recordStart = broken ? Number(windowOnsets[record - first]) : record * recordSeconds;
         if (recordStart + recordSeconds <= start || recordStart >= windowEnd) {
             continue;
         }
@@ -1215,6 +1224,7 @@ export function commitDraft(canvas, mark) {
     const { buffer, ctx, size, frame } = draft;
     frame.mark = mark || null;
     draft = null;
+    drawBreaks(ctx, size, frame);
     drawProbes(ctx, size, frame);
     drawNotes(ctx, size, frame);
     cachedCanvas = canvas;
@@ -1937,7 +1947,69 @@ export function drawRuler(canvas, frame) {
         ctx.lineTo(Math.round(x) + 0.5, 6);
     }
     ctx.stroke();
+    drawBreakMarks(ctx, width, height, frame);
     drawSheetMark(ctx, width, height, frame);
+}
+
+function readBreaks(frame) {
+    const items = frame && (frame.breaks || frame.Breaks);
+    return Array.isArray(items) ? items : [];
+}
+
+function drawBreaks(ctx, size, frame) {
+    const seconds = frame.visibleSeconds;
+    if (!(seconds > 0)) {
+        return;
+    }
+
+    const breaks = readBreaks(frame);
+    if (!breaks.length) {
+        return;
+    }
+
+    ctx.save();
+    ctx.strokeStyle = "#6b2424";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    breaks.forEach((time) => {
+        const x = ((Number(time) - frame.startSeconds) / seconds) * size.width;
+        if (x < -1 || x > size.width + 1) {
+            return;
+        }
+        const px = Math.round(x) + 0.5;
+        ctx.moveTo(px, 0);
+        ctx.lineTo(px, size.height);
+    });
+    ctx.stroke();
+    ctx.restore();
+}
+
+function drawBreakMarks(ctx, width, height, frame) {
+    const seconds = frame.visibleSeconds;
+    if (!(seconds > 0)) {
+        return;
+    }
+
+    const breaks = readBreaks(frame);
+    if (!breaks.length) {
+        return;
+    }
+
+    ctx.save();
+    ctx.strokeStyle = "#6b2424";
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    breaks.forEach((time) => {
+        const x = ((Number(time) - frame.startSeconds) / seconds) * width;
+        if (x < -1 || x > width + 1) {
+            return;
+        }
+        const px = Math.round(x) + 0.5;
+        ctx.moveTo(px, 0);
+        ctx.lineTo(px, height);
+    });
+    ctx.stroke();
+    ctx.restore();
 }
 
 function sheetCrop(frame) {
@@ -2069,6 +2141,18 @@ export function drawStudyScale(canvas, frame) {
 
             ctx.fillStyle = probeColor(index);
             ctx.fillRect(left, 0, right - left, height);
+        });
+        readBreaks(frame).forEach((time) => {
+            const x = (Number(time) / duration) * width;
+            if (x < -1 || x > width + 1) {
+                return;
+            }
+            ctx.strokeStyle = "#6b2424";
+            ctx.lineWidth = 1.75;
+            ctx.beginPath();
+            ctx.moveTo(Math.round(x) + 0.5, 0);
+            ctx.lineTo(Math.round(x) + 0.5, height);
+            ctx.stroke();
         });
     }
 

@@ -120,6 +120,11 @@ public partial class Viewer : ComponentBase
     private string? fileName;
     private string? error;
     private bool loading;
+    private string loadingCaption = "Читаю файл…";
+    private const string BreakNote = "Файл прерывистый: между блоками бывают разрывы. Черта на временной шкале показывает место разрыва.";
+    private string? breakNote;
+    private double[] breakTimes = [];
+    private double[] recordOnsets = [];
     private bool redrawQueued;
     private bool scaleQueued;
     private double stripOrigin = -1;
@@ -441,7 +446,7 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=36");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=37");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
             await ApplyStudyVideo();
@@ -515,6 +520,7 @@ public partial class Viewer : ComponentBase
     {
         var generation = ++loadGeneration;
         loading = true;
+        loadingCaption = "Читаю файл…";
         error = null;
         conclusionOpen = false;
         conclusionMessage = null;
@@ -556,27 +562,27 @@ public partial class Viewer : ComponentBase
             preface = null;
             if (opened.Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD)
             {
-                opened.Dispose();
-                owned.Dispose();
-                var file = await Door.OpenStudyFile(id);
-                if (file is null)
-                    throw new IOException("Файл запроса не открылся.");
-                await file.WaitAsync(file.HeaderNeed());
+                loadingCaption = "Собираю время блоков…";
+                await InvokeAsync(StateHasChanged);
+                var onsets = await Door.StudyOnsets(id);
                 if (generation != loadGeneration)
                 {
-                    file.Dispose();
+                    opened.Dispose();
+                    owned.Dispose();
                     return;
                 }
 
-                var view = file.OpenView();
-                var hold = new DownloadHold(file, view);
-                view.Position = 0;
-                Swap(EdfReader.Open(view), hold, card?.FileName ?? "запрос.edf");
+                if (onsets is null || onsets.Length != opened.DataRecordCount)
+                {
+                    opened.Dispose();
+                    owned.Dispose();
+                    throw new IOException("Время блоков прерывистой записи не собралось.");
+                }
+
+                opened.InstallOnsets(onsets);
             }
-            else
-            {
-                Swap(opened, owned, card?.FileName ?? "запрос.edf", remoteWindow: true);
-            }
+
+            Swap(opened, owned, card?.FileName ?? "запрос.edf", remoteWindow: true);
             studyVideoUrl = card?.VideoReady == true ? $"api/studies/{Uri.EscapeDataString(id)}/video" : null;
             await ApplyStudyVideo();
             _ = ApplyMarksLater(marksTask, generation);
@@ -924,13 +930,8 @@ public partial class Viewer : ComponentBase
         if (StudyId is not null)
             await OnLeaveStudy.InvokeAsync();
         var file = args.File;
-        if (file.Size > MaxBytes)
-        {
-            error = "Файл больше 256 МБ. Для такого размера нужно читать его кусками с диска, а браузер отдаёт файл целиком.";
-            return;
-        }
-
         loading = true;
+        loadingCaption = "Читаю файл…";
         error = null;
         await InvokeAsync(StateHasChanged);
         try
@@ -939,6 +940,12 @@ public partial class Viewer : ComponentBase
             {
                 studyVideoUrl = null;
                 await ApplyStudyVideo();
+                return;
+            }
+
+            if (file.Size > MaxBytes)
+            {
+                error = "Файл больше 256 МБ и не открылся окном. Целиком в память он не помещается.";
                 return;
             }
 
@@ -1932,6 +1939,7 @@ public partial class Viewer : ComponentBase
             MmPerSec = mmPerSec,
             SheetSeconds = SheetSeconds,
             Notes = NotePayloads(waves),
+            Breaks = breakTimes,
         };
         if (onPage)
         {
@@ -2010,6 +2018,18 @@ public partial class Viewer : ComponentBase
             };
         }
 
+        var recordIndex = 0;
+        double[] windowOnsets = [];
+        if (file && source.Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD && recordOnsets.Length == source.DataRecordCount)
+        {
+            var (first, last) = source.RecordsOverlapping(readStart, readSeconds);
+            if (last >= first)
+            {
+                recordIndex = first;
+                windowOnsets = recordOnsets[first..(last + 1)];
+            }
+        }
+
         var leads = new PageLead[waves.Length];
         for (var i = 0; i < waves.Length; i++)
         {
@@ -2044,6 +2064,8 @@ public partial class Viewer : ComponentBase
             RecordSeconds = source.RecordDurationSeconds,
             BytesPerSample = source.BytesPerSample,
             Records = source.DataRecordCount,
+            RecordIndex = recordIndex,
+            Onsets = windowOnsets,
             Signals = signals,
             Leads = leads,
         };
@@ -2182,6 +2204,7 @@ public partial class Viewer : ComponentBase
             MmPerSec = mmPerSec,
             SheetSeconds = SheetSeconds,
             Notes = NotePayloads(waves),
+            Breaks = breakTimes,
         };
         await module.InvokeVoidAsync("beginDraft", canvas, frame);
         var open = true;
@@ -2322,6 +2345,24 @@ public partial class Viewer : ComponentBase
             ReadProbeMarks();
             BeginRhythm();
         }
+
+        AdoptBreaks();
+    }
+
+    private void AdoptBreaks()
+    {
+        if (recording is null || recording.Kind is not (EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD))
+        {
+            recordOnsets = [];
+            breakTimes = [];
+            breakNote = null;
+            return;
+        }
+
+        recordOnsets = recording.CopyOnsets();
+        breakTimes = recording.Breaks().ToArray();
+        toastClosed.Remove("break\n" + BreakNote);
+        breakNote = BreakNote;
     }
 
     private async Task ApplyMarksLater(Task<StudyMark[]> marksTask, int generation)
@@ -2625,17 +2666,32 @@ public partial class Viewer : ComponentBase
                 return false;
             }
 
-            if (opened.RecordDurationSeconds <= 0
-                || opened.DataRecordCount <= 0
-                || opened.Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD)
+            if (opened.RecordDurationSeconds <= 0 || opened.DataRecordCount <= 0)
             {
                 opened.Dispose();
                 slice.Dispose();
                 return false;
             }
 
+            List<EdfAnnotation>? indexed = null;
+            if (opened.Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD)
+            {
+                loadingCaption = "Собираю время блоков…";
+                await InvokeAsync(StateHasChanged);
+                indexed = [];
+                if (!await IndexLocalBreaks(opened, indexed))
+                {
+                    opened.Dispose();
+                    slice.Dispose();
+                    return false;
+                }
+            }
+
             Swap(opened, slice, file.Name, remoteWindow: true);
-            _ = LoadLocalMarks(loadGeneration);
+            if (indexed is null)
+                _ = LoadLocalMarks(loadGeneration);
+            else
+                ApplyIndexedMarks(indexed);
             return true;
         }
         catch (JSException)
@@ -3501,6 +3557,67 @@ public partial class Viewer : ComponentBase
         await InvokeAsync(StateHasChanged);
     }
 
+    private async Task<bool> IndexLocalBreaks(EdfRecording source, List<EdfAnnotation> marks)
+    {
+        if (module is null || !source.HasAnnotations || source.AnnotationStride <= 0 || source.DataRecordCount <= 0)
+            return false;
+
+        var onsets = new double[source.DataRecordCount];
+        Array.Fill(onsets, double.NaN);
+        var stride = source.AnnotationStride;
+        var recordsPerRead = Math.Max(1, (int)Math.Min(int.MaxValue, (2L * 1024 * 1024) / stride));
+        var step = recordsPerRead * stride;
+        var total = (long)source.DataRecordCount * stride;
+        var origin = source.AnnotationOrigin;
+        try
+        {
+            for (long offset = 0; offset < total; offset += step)
+            {
+                var count = Math.Min(step, total - offset);
+                var bytes = await module.InvokeAsync<byte[]>("readFileRange", origin + offset, origin + offset + count);
+                if (bytes is null || bytes.LongLength < count)
+                    return false;
+                source.CollectOnsets(origin + offset, bytes, onsets);
+                source.CollectAnnotations(origin + offset, bytes, marks);
+            }
+        }
+        catch (JSException)
+        {
+            return false;
+        }
+        catch (JSDisconnectedException)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < onsets.Length; i++)
+        {
+            if (double.IsNaN(onsets[i]) || (i > 0 && onsets[i] + 1e-6 < onsets[i - 1]))
+                return false;
+        }
+
+        source.InstallOnsets(onsets);
+        return true;
+    }
+
+    private void ApplyIndexedMarks(List<EdfAnnotation> found)
+    {
+        probeMarks = found
+            .Where(item => item.DurationSeconds is > 0 && !string.IsNullOrWhiteSpace(item.Text))
+            .OrderBy(item => item.OnsetSeconds)
+            .Select(item => new ProbeSpan
+            {
+                Start = item.OnsetSeconds,
+                Seconds = item.DurationSeconds!.Value,
+                Name = item.Text.Trim(),
+            })
+            .ToArray();
+        protocolProbes = probeMarks
+            .Select(item => new ProtocolProbe(item.Name, item.Start, item.Seconds))
+            .ToArray();
+        RequestProbeInk();
+    }
+
     private async Task LoadLocalMarks(int generation)
     {
         var source = recording;
@@ -3586,6 +3703,7 @@ public partial class Viewer : ComponentBase
             ShownSeconds = viewStart,
             TotalSeconds = recording.RecordedSpanSeconds,
             Probes = probeMarks,
+            Breaks = breakTimes,
         });
     }
 
@@ -3691,6 +3809,7 @@ public partial class Viewer : ComponentBase
         public double MmPerSec { get; set; }
         public double SheetSeconds { get; set; }
         public NotePayload[] Notes { get; set; } = [];
+        public double[] Breaks { get; set; } = [];
     }
 
     private sealed class NotePayload
@@ -3759,6 +3878,8 @@ public partial class Viewer : ComponentBase
         public double RecordSeconds { get; set; }
         public int BytesPerSample { get; set; }
         public int Records { get; set; }
+        public int RecordIndex { get; set; }
+        public double[] Onsets { get; set; } = [];
         public PageSignal[] Signals { get; set; } = [];
         public PageLead[] Leads { get; set; } = [];
     }

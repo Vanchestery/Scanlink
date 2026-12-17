@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using Scanlink.Edf;
@@ -11,6 +12,22 @@ readonly record struct TapeOpen(IResult? Result, Stream? Stream);
 
 static class StudyTape
 {
+    private static readonly ConcurrentDictionary<string, double[]> OnsetCache = new();
+
+    public static double[] Onsets(string key, Stream stream)
+    {
+        if (OnsetCache.TryGetValue(key, out var cached))
+            return cached;
+
+        using var recording = EdfReader.Open(stream);
+        if (recording.Kind is not EdfFileKind.EdfPlusD and not EdfFileKind.BdfPlusD)
+            return [];
+
+        var built = recording.CopyOnsets();
+        OnsetCache[key] = built;
+        return built;
+    }
+
     public static IResult Preface(Stream stream)
     {
         var head = new byte[256];
@@ -28,9 +45,16 @@ static class StudyTape
         return Results.Bytes(preface, "application/octet-stream");
     }
 
-    public static IResult Samples(Stream stream, double start, double seconds)
+    public static IResult Samples(string key, Stream stream, double start, double seconds)
     {
         using var recording = EdfReader.Open(stream);
+        if (recording.Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD)
+        {
+            if (OnsetCache.TryGetValue(key, out var cached) && cached.Length == recording.DataRecordCount)
+                recording.InstallOnsets(cached);
+            else
+                OnsetCache[key] = recording.CopyOnsets();
+        }
         var span = recording.RecordedSpanSeconds;
         if (double.IsNaN(start) || start < 0)
             start = 0;

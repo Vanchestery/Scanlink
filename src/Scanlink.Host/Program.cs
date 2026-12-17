@@ -224,13 +224,22 @@ app.MapGet("/api/studies/{id}/preface", (string id, ClaimsPrincipal user, Practi
         return StudyTape.Preface(opened.Stream!);
 });
 
+app.MapGet("/api/studies/{id}/onsets", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    var opened = OpenTape(id, user, door);
+    if (opened.Result is not null)
+        return opened.Result;
+    using (opened.Stream)
+        return Results.Ok(StudyTape.Onsets(TapeKey(id, opened.Stream!), opened.Stream!));
+});
+
 app.MapGet("/api/studies/{id}/samples", (string id, double start, double seconds, ClaimsPrincipal user, PracticeDoor door) =>
 {
     var opened = OpenTape(id, user, door);
     if (opened.Result is not null)
         return opened.Result;
     using (opened.Stream)
-        return StudyTape.Samples(opened.Stream!, start, seconds);
+        return StudyTape.Samples(TapeKey(id, opened.Stream!), opened.Stream!, start, seconds);
 });
 
 app.MapGet("/api/studies/{id}/marks", (string id, ClaimsPrincipal user, PracticeDoor door) =>
@@ -592,6 +601,8 @@ static IResult? NotOperator(ClaimsPrincipal user)
         ? null
         : Results.StatusCode(StatusCodes.Status403Forbidden);
 }
+
+static string TapeKey(string id, Stream stream) => id + ":" + stream.Length;
 
 static TapeOpen OpenTape(string id, ClaimsPrincipal user, PracticeDoor door)
 {

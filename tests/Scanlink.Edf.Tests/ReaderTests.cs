@@ -120,6 +120,20 @@ public class ReaderTests
         Assert.True(double.IsNaN(window.Samples[4]));
         Assert.Equal(7, window.Samples[5]);
         Assert.Equal("resumed", Assert.Single(recording.ReadAnnotations()).Text);
+        Assert.Equal(1, Assert.Single(recording.Breaks()));
+
+        var second = recording.ByteWindow(5, 1);
+        Assert.Equal(recording.AnnotationOrigin + recording.AnnotationStride, second.From);
+        Assert.Equal(second.From + recording.AnnotationStride, second.To);
+        var hole = recording.ByteWindow(2, 1);
+        Assert.Equal(hole.From, hole.To);
+
+        var onsets = new double[recording.DataRecordCount];
+        Array.Fill(onsets, double.NaN);
+        var bytes = fixture.Build();
+        recording.CollectOnsets(0, bytes, onsets);
+        Assert.Equal(0, onsets[0]);
+        Assert.Equal(5, onsets[1]);
     }
 
     [Fact]

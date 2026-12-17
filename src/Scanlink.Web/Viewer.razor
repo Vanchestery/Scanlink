@@ -183,6 +183,13 @@
                     <button type="button" class="report-x" aria-label="Закрыть" @onclick='() => CloseToast("notch", NotchNote)'>×</button>
                 </p>
             }
+            @if (ShowToast("break", breakNote))
+            {
+                <p>
+                    <span>@breakNote</span>
+                    <button type="button" class="report-x" aria-label="Закрыть" @onclick='() => CloseToast("break", breakNote)'>×</button>
+                </p>
+            }
             @if (ShowToast("error", error))
             {
                 <p class="bad">
@@ -219,7 +226,7 @@
         <div class="stage" @ref="stage">
             @if (loading)
             {
-                <p class="empty">Читаю файл…</p>
+                <p class="empty">@loadingCaption</p>
             }
             else if (recording is null)
             {

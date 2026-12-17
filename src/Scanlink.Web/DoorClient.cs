@@ -255,6 +255,21 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
+    public async Task<double[]?> StudyOnsets(string id)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/studies/" + Uri.EscapeDataString(id) + "/onsets", null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return await response.Content.ReadFromJsonAsync<double[]>() ?? [];
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
     public async Task<SampleWindow?> StudySamples(string id, double start, double seconds)
     {
         var url = "api/studies/" + Uri.EscapeDataString(id)
