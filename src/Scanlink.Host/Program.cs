@@ -50,6 +50,15 @@ app.Use(async (context, next) =>
         && path.StartsWith("/js/trace.", StringComparison.Ordinal)
         && path.EndsWith(".js", StringComparison.Ordinal))
         context.Request.Path = "/js/trace.js";
+    context.Response.OnStarting(() =>
+    {
+        var name = context.Request.Path.Value ?? "";
+        if (name is "/" or "/index.html"
+            || name.Contains("blazor.boot", StringComparison.Ordinal)
+            || name.Contains("blazor.webassembly", StringComparison.Ordinal))
+            context.Response.Headers.CacheControl = "no-cache";
+        return Task.CompletedTask;
+    });
     await next();
 });
 app.UseBlazorFrameworkFiles();

@@ -1194,6 +1194,8 @@ public partial class Viewer : ComponentBase
         }
 
         reportPreparing = true;
+        if (windowed && rhythmTask is null)
+            BeginRhythm();
     }
 
     private void ApplyPassport()
@@ -1746,12 +1748,22 @@ public partial class Viewer : ComponentBase
 
         stripLock = true;
         var announce = false;
-        if (TryStrip(out var origin, out var span))
+        if (windowed)
+            announce = !quiet && WindowNeedsPaint();
+        else if (TryStrip(out var origin, out var span))
             announce = !quiet && StripNeedsWork(origin, span);
         if (announce)
             await SetBusy(true);
         try
         {
+            if (windowed)
+            {
+                await DrawWindow(ticket);
+                if (ticket == stripTicket && module is not null)
+                    await module.InvokeAsync<bool>("reveal", Clamp(viewStart));
+                return;
+            }
+
             for (var pass = 0; pass < 2 && ticket == stripTicket; pass++)
             {
                 await DrawStrip(ticket);
@@ -1798,6 +1810,102 @@ public partial class Viewer : ComponentBase
         if (module is null)
             return;
         await module.InvokeVoidAsync("busy", on);
+    }
+
+    private bool WindowNeedsPaint()
+    {
+        if (recording is null || stripSpan <= 0 || stripOrigin < 0)
+            return true;
+
+        var visible = VisibleSeconds;
+        var margin = visible * 0.25;
+        return viewStart < stripOrigin + margin || viewStart + visible > stripOrigin + stripSpan - margin;
+    }
+
+    private async Task DrawWindow(int ticket)
+    {
+        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || !TryStrip(out var origin, out var span))
+            return;
+
+        var filter = new DisplayFilter(highPass, lowPass, notchHz);
+        var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
+        await EnsurePane(origin, span);
+        if (ticket != stripTicket)
+            return;
+
+        var waves = Shown.ToArray();
+        if (waves.Length == 0)
+            return;
+
+        var columns = Math.Max(1, TapeTiles.ColumnAt(origin + span, PixelsPerSecond) - TapeTiles.ColumnAt(origin, PixelsPerSecond));
+        var visible = VisibleSeconds;
+        var frame = new DrawFrame
+        {
+            UvPerMm = uvPerMm,
+            PxPerMm = PixelsPerMillimetre,
+            PitchPx = pitchPx,
+            StartSeconds = origin,
+            VisibleSeconds = span,
+            ViewSeconds = visible,
+            ShownSeconds = Clamp(viewStart),
+            StripPixels = columns,
+            TraceHeight = pitchPx * waves.Length,
+            Count = waves.Length,
+            Probes = probeMarks,
+            ProbeLanePx = ProbeLanePx,
+            TotalSeconds = recording.RecordedSpanSeconds,
+            CaliperUv = CaliperUv,
+            MmPerSec = mmPerSec,
+            SheetSeconds = SheetSeconds,
+            Notes = NotePayloads(waves),
+        };
+        await module.InvokeVoidAsync("beginDraft", canvas, frame);
+        var open = true;
+        try
+        {
+            for (var i = 0; i < waves.Length; i++)
+            {
+                if (ticket != stripTicket)
+                    return;
+                var channel = RasterLead(waves[i], filter, pad, origin, span, columns);
+                var poly = IsPoly(waves[i]);
+                await module.InvokeVoidAsync(
+                    "draftChannel",
+                    i,
+                    channel.Lower,
+                    channel.Upper,
+                    poly ? PolyUnits(waves[i]) : 0,
+                    poly,
+                    poly ? PolyInk : "");
+                await Breathe();
+            }
+
+            if (ticket != stripTicket)
+                return;
+            if (!string.IsNullOrEmpty(stage.Id) && !string.IsNullOrEmpty(timebar.Id))
+            {
+                var gutter = await module.InvokeAsync<int>("scrollbar", stage);
+                await module.InvokeVoidAsync("padRight", timebar, gutter);
+            }
+
+            await module.InvokeVoidAsync("commitDraft", canvas, CurrentMark());
+            open = false;
+            if (ticket != stripTicket)
+                return;
+            stripOrigin = origin;
+            stripSpan = span;
+            if (HasProbes && !string.IsNullOrEmpty(probeLane.Id))
+                await module.InvokeVoidAsync("drawProbeLane", probeLane, frame);
+            if (!string.IsNullOrEmpty(rulerCanvas.Id))
+                await module.InvokeVoidAsync("drawRuler", rulerCanvas, frame);
+            if (HasProbes && !string.IsNullOrEmpty(studyScale.Id))
+                await module.InvokeVoidAsync("drawStudyScale", studyScale, frame);
+        }
+        finally
+        {
+            if (open && module is not null)
+                await module.InvokeVoidAsync("cancelDraft");
+        }
     }
 
     private async Task DrawStrip(int ticket)
@@ -2019,7 +2127,8 @@ public partial class Viewer : ComponentBase
         protocolProbes = probeMarks
             .Select(item => new ProtocolProbe(item.Name, item.Start, item.Seconds))
             .ToArray();
-        BeginRhythm();
+        if (reportPreparing)
+            BeginRhythm();
         await InvokeAsync(StateHasChanged);
     }
 
@@ -2986,7 +3095,6 @@ public partial class Viewer : ComponentBase
         rhythmTask = null;
         rhythmReady = false;
         rhythmRows = [];
-        reportPreparing = false;
         var task = MeasureRhythm(generation);
         rhythmTask = task;
         _ = WatchRhythm(task, generation);
