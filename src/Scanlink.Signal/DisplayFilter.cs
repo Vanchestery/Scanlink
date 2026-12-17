@@ -69,6 +69,26 @@ public static class DisplayFilterEngine
         }
     }
 
+    /// <summary>
+    /// Коэффициенты тех же звеньев, что применяет <see cref="Apply"/>, по порядку:
+    /// ФВЧ, ФНЧ, режектор. Пустой массив — фильтр выключен.
+    /// </summary>
+    public static double[][] Coefficients(double sampleRateHz, DisplayFilter filter)
+    {
+        if (sampleRateHz <= 0)
+            return [];
+
+        var steps = new List<double[]>(3);
+        var nyquist = sampleRateHz * 0.45;
+        if (filter.HighPassHz is double highPass && highPass > 0 && highPass < nyquist)
+            steps.Add(Biquad.HighPass(highPass, sampleRateHz).Terms());
+        if (filter.LowPassHz is double lowPass && lowPass > 0 && lowPass < nyquist)
+            steps.Add(Biquad.LowPass(lowPass, sampleRateHz).Terms());
+        if (filter.NotchHz is double notch && notch > 0 && notch < nyquist)
+            steps.Add(Biquad.Notch(notch, sampleRateHz, quality: 30).Terms());
+        return steps.ToArray();
+    }
+
     private static void FilterSegment(double[] samples, double sampleRateHz, DisplayFilter filter)
     {
         var nyquist = sampleRateHz * 0.45;

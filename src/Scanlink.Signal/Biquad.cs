@@ -64,6 +64,8 @@ internal sealed class Biquad
             (1 - alpha) / a0);
     }
 
+    internal double[] Terms() => [b0, b1, b2, a1, a2];
+
     public double Process(double x)
     {
         var y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;

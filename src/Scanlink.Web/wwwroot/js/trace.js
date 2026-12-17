@@ -790,6 +790,419 @@ export function paintPacked(canvas, ruler, scale, lane, frame, packed, metas, ma
     }
 }
 
+export async function paintWindow(canvas, ruler, scale, frame, order, mark) {
+    if (!canvas || !frame || !order) {
+        return;
+    }
+
+    const bytes = await loadWindowBytes(order);
+    beginDraft(canvas, frame);
+    if (!draft) {
+        return;
+    }
+
+    renderWindow(bytes, order, (index, samples, range, lead) => {
+        const units = numberOf(lead, "units", "Units");
+        const clip = Boolean(lead.clip ?? lead.Clip);
+        strokeSamples(
+            draft.ctx,
+            draft.size,
+            draft.frame,
+            samples,
+            range.from,
+            range.count,
+            index,
+            units,
+            clip,
+            lead.color || lead.Color || "");
+        draft.frame.channels[index] = { clip };
+    });
+    commitDraft(canvas, mark || null);
+    if (ruler) {
+        drawRuler(ruler, frame);
+    }
+    if (scale) {
+        drawStudyScale(scale, frame);
+    }
+}
+
+async function loadWindowBytes(order) {
+    const source = order.source || order.Source;
+    if (source === "study") {
+        const id = order.studyId || order.StudyId || "";
+        const start = numberOf(order, "readStart", "ReadStart");
+        const seconds = numberOf(order, "readSeconds", "ReadSeconds");
+        const url = "api/studies/" + encodeURIComponent(id)
+            + "/samples?start=" + start
+            + "&seconds=" + seconds;
+        const response = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+        if (!response.ok) {
+            throw new Error("Окно записи не открылось.");
+        }
+        return new Uint8Array(await response.arrayBuffer());
+    }
+
+    const from = numberOf(order, "byteFrom", "ByteFrom");
+    const to = numberOf(order, "byteTo", "ByteTo");
+    const bytes = await readFileRange(from, to);
+    if (!bytes || bytes.length < to - from) {
+        throw new Error("Кусок файла не прочитался.");
+    }
+    return bytes;
+}
+
+function renderWindow(bytes, order, draw) {
+    const cache = orderSignals(bytes, order);
+    const leads = order.leads || order.Leads || [];
+    for (let index = 0; index < leads.length; index++) {
+        const lead = leads[index];
+        const samples = takeLead(cache, lead, order);
+        const factor = numberOf(lead, "factor", "Factor");
+        if (Number.isFinite(factor) && factor !== 1) {
+            for (let i = 0; i < samples.length; i++) {
+                samples[i] *= factor;
+            }
+        }
+        applyStages(samples, lead.stages || lead.Stages || []);
+        const range = sliceRange(order, numberOf(lead, "rate", "Rate"), samples.length);
+        draw(index, samples, range, lead);
+    }
+}
+
+function orderSignals(bytes, order) {
+    if ((order.source || order.Source) === "study") {
+        return decodeStudy(bytes);
+    }
+
+    const cache = new Map();
+    const signals = order.signals || order.Signals || [];
+    signals.forEach((signal) => {
+        cache.set(signal.index ?? signal.Index, decodeFileSignal(bytes, order, signal));
+    });
+    return cache;
+}
+
+function decodeStudy(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (bytes.length < 24 || bytes[0] !== 83 || bytes[1] !== 76 || bytes[2] !== 87 || bytes[3] !== 49) {
+        throw new Error("Окно записи не открылось.");
+    }
+
+    let offset = 20;
+    const count = view.getInt32(offset, true);
+    offset += 4;
+    const cache = new Map();
+    for (let i = 0; i < count; i++) {
+        const index = view.getInt32(offset, true);
+        offset += 4;
+        offset += 8;
+        const countSamples = view.getInt32(offset, true);
+        offset += 4;
+        const samples = new Float64Array(countSamples);
+        for (let n = 0; n < countSamples; n++) {
+            samples[n] = view.getFloat32(offset, true);
+            offset += 4;
+        }
+        cache.set(index, samples);
+    }
+    return cache;
+}
+
+function decodeFileSignal(bytes, order, signal) {
+    const rate = numberOf(signal, "rate", "Rate");
+    const start = numberOf(order, "readStart", "ReadStart");
+    const seconds = numberOf(order, "readSeconds", "ReadSeconds");
+    const startIndex = sampleIndex(start, rate);
+    const count = Math.max(0, sampleIndex(start + seconds, rate) - startIndex);
+    const samples = new Float64Array(count);
+    samples.fill(NaN);
+    const recordSeconds = numberOf(order, "recordSeconds", "RecordSeconds");
+    const records = numberOf(order, "records", "Records");
+    if (count === 0 || recordSeconds <= 0 || records <= 0) {
+        return samples;
+    }
+
+    let first = Math.floor(start / recordSeconds);
+    if (first < 0) {
+        first = 0;
+    }
+    if (first >= records) {
+        first = records - 1;
+    }
+    let last = Math.floor((start + seconds - 1e-9) / recordSeconds);
+    if (last < first) {
+        last = first;
+    }
+    if (last >= records) {
+        last = records - 1;
+    }
+
+    const width = numberOf(order, "bytesPerSample", "BytesPerSample");
+    const origin = numberOf(order, "dataOrigin", "DataOrigin");
+    const stride = numberOf(order, "recordBytes", "RecordBytes");
+    const from = numberOf(order, "byteFrom", "ByteFrom");
+    const per = numberOf(signal, "samplesPerRecord", "SamplesPerRecord");
+    const signalOffset = numberOf(signal, "offset", "Offset");
+    const windowEnd = start + seconds;
+    for (let record = first; record <= last; record++) {
+        const recordStart = record * recordSeconds;
+        if (recordStart + recordSeconds <= start || recordStart >= windowEnd) {
+            continue;
+        }
+
+        const recordIndex = sampleIndex(recordStart, rate);
+        const pos = origin + record * stride + signalOffset - from;
+        for (let i = 0; i < per; i++) {
+            const output = recordIndex + i - startIndex;
+            if (output < 0 || output >= count) {
+                continue;
+            }
+            const at = pos + i * width;
+            if (at < 0 || at + width > bytes.length) {
+                continue;
+            }
+            samples[output] = physical(readDigital(bytes, at, width), signal);
+        }
+    }
+    return samples;
+}
+
+function sampleIndex(time, rate) {
+    return Math.round(time * rate);
+}
+
+function readDigital(bytes, offset, width) {
+    if (width === 2) {
+        const value = bytes[offset] | (bytes[offset + 1] << 8);
+        return value & 0x8000 ? value - 0x10000 : value;
+    }
+
+    let value = bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
+    if (value & 0x800000) {
+        value |= 0xFF000000;
+    }
+    return value | 0;
+}
+
+function physical(digital, signal) {
+    const span = numberOf(signal, "digitalSpan", "DigitalSpan");
+    const min = numberOf(signal, "physicalMin", "PhysicalMin");
+    if (span === 0) {
+        return min;
+    }
+
+    return (digital - numberOf(signal, "digitalMin", "DigitalMin")) / span * numberOf(signal, "physicalSpan", "PhysicalSpan") + min;
+}
+
+function takeLead(cache, lead, order) {
+    const left = cache.get(lead.a ?? lead.A);
+    const rightIndex = lead.b ?? lead.B;
+    const count = left ? left.length : Math.max(0, sampleIndex(numberOf(order, "readStart", "ReadStart") + numberOf(order, "readSeconds", "ReadSeconds"), numberOf(lead, "rate", "Rate")) - sampleIndex(numberOf(order, "readStart", "ReadStart"), numberOf(lead, "rate", "Rate")));
+    const samples = new Float64Array(count);
+    if (!left) {
+        samples.fill(NaN);
+        return samples;
+    }
+    if (!(rightIndex >= 0)) {
+        samples.set(left);
+        return samples;
+    }
+
+    const right = cache.get(rightIndex);
+    const shared = right ? Math.min(left.length, right.length) : 0;
+    for (let i = 0; i < shared; i++) {
+        const a = left[i];
+        const b = right[i];
+        samples[i] = a !== a || b !== b ? NaN : a - b;
+    }
+    for (let i = shared; i < samples.length; i++) {
+        samples[i] = NaN;
+    }
+    return samples;
+}
+
+function applyStages(samples, stages) {
+    if (!stages || stages.length === 0 || samples.length < 8) {
+        return;
+    }
+
+    let finite = true;
+    for (let i = 0; i < samples.length; i++) {
+        if (samples[i] !== samples[i]) {
+            finite = false;
+            break;
+        }
+    }
+    if (finite) {
+        stages.forEach((step) => zeroPhase(samples, step));
+        return;
+    }
+
+    let index = 0;
+    while (index < samples.length) {
+        while (index < samples.length && samples[index] !== samples[index]) {
+            index++;
+        }
+        const start = index;
+        while (index < samples.length && samples[index] === samples[index]) {
+            index++;
+        }
+        const length = index - start;
+        if (length < 8) {
+            continue;
+        }
+        const segment = samples.subarray(start, start + length);
+        const copy = new Float64Array(segment);
+        stages.forEach((step) => zeroPhase(copy, step));
+        segment.set(copy);
+    }
+}
+
+function zeroPhase(samples, step) {
+    const count = samples.length;
+    const pad = Math.min(count - 1, Math.max(64, Math.floor(count / 10)));
+    if (pad < 1) {
+        return;
+    }
+
+    const length = count + pad * 2;
+    const extended = new Float64Array(length);
+    for (let i = 0; i < pad; i++) {
+        extended[pad - 1 - i] = 2 * samples[0] - samples[i + 1];
+    }
+    extended.set(samples, pad);
+    for (let i = 0; i < pad; i++) {
+        extended[pad + count + i] = 2 * samples[count - 1] - samples[count - 2 - i];
+    }
+    biquad(extended, length, step);
+    reverseSamples(extended, length);
+    biquad(extended, length, step);
+    reverseSamples(extended, length);
+    samples.set(extended.subarray(pad, pad + count));
+}
+
+function biquad(samples, count, step) {
+    const b0 = step[0];
+    const b1 = step[1];
+    const b2 = step[2];
+    const a1 = step[3];
+    const a2 = step[4];
+    let x1 = 0;
+    let x2 = 0;
+    let y1 = 0;
+    let y2 = 0;
+    for (let i = 0; i < count; i++) {
+        const x = samples[i];
+        const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1;
+        x1 = x;
+        y2 = y1;
+        y1 = y;
+        samples[i] = y;
+    }
+}
+
+function reverseSamples(samples, count) {
+    for (let i = 0, j = count - 1; i < j; i++, j--) {
+        const swap = samples[i];
+        samples[i] = samples[j];
+        samples[j] = swap;
+    }
+}
+
+function sliceRange(order, rate, length) {
+    const readStart = numberOf(order, "readStart", "ReadStart");
+    const origin = numberOf(order, "origin", "Origin");
+    const span = numberOf(order, "span", "Span");
+    if (rate <= 0 || length <= 0 || span <= 0) {
+        return { from: 0, count: 0 };
+    }
+
+    let from = sampleIndex(origin, rate) - sampleIndex(readStart, rate);
+    let count = sampleIndex(origin + span, rate) - sampleIndex(origin, rate);
+    if (from < 0) {
+        count += from;
+        from = 0;
+    }
+    if (from >= length || count <= 0) {
+        return { from: Math.max(0, Math.min(from, length)), count: 0 };
+    }
+    if (from + count > length) {
+        count = length - from;
+    }
+    return { from, count };
+}
+
+function columnMids(samples, from, count, columns, visit) {
+    if (count <= 0 || columns <= 0) {
+        return;
+    }
+
+    for (let column = 0; column < columns; column++) {
+        let start = Math.floor(column * count / columns);
+        let end = Math.floor((column + 1) * count / columns);
+        if (end <= start) {
+            end = Math.min(count, start + 1);
+        }
+        let min = Infinity;
+        let max = -Infinity;
+        let any = false;
+        for (let i = start; i < end; i++) {
+            const value = samples[from + i];
+            if (value !== value) {
+                continue;
+            }
+            any = true;
+            if (value < min) {
+                min = value;
+            }
+            if (value > max) {
+                max = value;
+            }
+        }
+        if (any) {
+            visit(column, (min + max) / 2);
+        }
+    }
+}
+
+function strokeSamples(ctx, size, frame, samples, from, count, index, unitsPerMm, clip, color) {
+    if (count <= 0) {
+        return;
+    }
+
+    const { width, pitch } = size;
+    const baseline = index * pitch + pitch / 2;
+    const units = unitsPerMm > 0 ? unitsPerMm : frame.uvPerMm;
+    const pxPerUv = frame.pxPerMm / units;
+    if (clip) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, index * pitch, width, pitch);
+        ctx.clip();
+    }
+    ctx.beginPath();
+    ctx.strokeStyle = color || "#1e3a8a";
+    ctx.lineWidth = 1;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    let previous = null;
+    columnMids(samples, from, count, width, (column, mid) => {
+        const y = baseline - mid * pxPerUv;
+        const pixel = column + 0.5;
+        if (previous === null) {
+            ctx.moveTo(pixel, y);
+        } else {
+            ctx.lineTo(pixel, y);
+        }
+        previous = y;
+    });
+    ctx.stroke();
+    if (clip) {
+        ctx.restore();
+    }
+}
+
 export function cancelDraft() {
     draft = null;
 }

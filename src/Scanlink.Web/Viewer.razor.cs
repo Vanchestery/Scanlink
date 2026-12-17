@@ -441,7 +441,7 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=35");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=36");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
             await ApplyStudyVideo();
@@ -1875,11 +1875,7 @@ public partial class Viewer : ComponentBase
         var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
         var readStart = Math.Max(0, origin - pad);
         var readSeconds = Math.Max(0.05, Math.Min(recording.RecordedSpanSeconds, origin + span + pad) - readStart);
-        if (held is LocalSlice)
-            await InstallLocal(readStart, readSeconds);
-        else if (windowed)
-            await EnsurePane(readStart, readSeconds);
-        if (ticket != stripTicket)
+        if (ticket != stripTicket || Math.Abs(Clamp(viewStart) - origin) > 0.02)
             return;
 
         var waves = Shown.ToArray();
@@ -1887,29 +1883,35 @@ public partial class Viewer : ComponentBase
             return;
 
         var columns = Math.Max(1, paperWidth);
-        var packed = new byte[waves.Length * columns * 8];
-        var metas = new PaintMeta[waves.Length];
-        for (var i = 0; i < waves.Length; i++)
+        var onPage = held is LocalSlice || (windowed && !string.IsNullOrEmpty(StudyId));
+        byte[]? packed = null;
+        PaintMeta[]? metas = null;
+        if (!onPage)
         {
+            packed = new byte[waves.Length * columns * 8];
+            metas = new PaintMeta[waves.Length];
+            for (var i = 0; i < waves.Length; i++)
+            {
+                if (ticket != stripTicket || Math.Abs(Clamp(viewStart) - origin) > 0.02)
+                    return;
+                var samples = ReadLead(waves[i], filter, readStart, readSeconds);
+                var (from, count) = TapeTiles.Slice(readStart, origin, span, waves[i].SampleRateHz, samples.Length);
+                if (count > 0)
+                    PackColumns(samples.AsSpan(from, count), packed, i * columns * 8, columns);
+                else
+                    PackGap(packed, i * columns * 8, columns);
+                var poly = IsPoly(waves[i]);
+                metas[i] = new PaintMeta
+                {
+                    Units = poly ? PolyUnits(waves[i]) : 0,
+                    Clip = poly,
+                    Color = poly ? PolyInk : "",
+                };
+            }
+
             if (ticket != stripTicket || Math.Abs(Clamp(viewStart) - origin) > 0.02)
                 return;
-            var samples = ReadLead(waves[i], filter, readStart, readSeconds);
-            var (from, count) = TapeTiles.Slice(readStart, origin, span, waves[i].SampleRateHz, samples.Length);
-            if (count > 0)
-                PackColumns(samples.AsSpan(from, count), packed, i * columns * 8, columns);
-            else
-                PackGap(packed, i * columns * 8, columns);
-            var poly = IsPoly(waves[i]);
-            metas[i] = new PaintMeta
-            {
-                Units = poly ? PolyUnits(waves[i]) : 0,
-                Clip = poly,
-                Color = poly ? PolyInk : "",
-            };
         }
-
-        if (ticket != stripTicket || Math.Abs(Clamp(viewStart) - origin) > 0.02)
-            return;
 
         var frame = new DrawFrame
         {
@@ -1931,16 +1933,39 @@ public partial class Viewer : ComponentBase
             SheetSeconds = SheetSeconds,
             Notes = NotePayloads(waves),
         };
-        await module.InvokeVoidAsync(
-            "paintPacked",
-            canvas,
-            string.IsNullOrEmpty(rulerCanvas.Id) ? null : rulerCanvas,
-            string.IsNullOrEmpty(studyScale.Id) ? null : studyScale,
-            null,
-            frame,
-            packed,
-            metas,
-            CurrentMark());
+        if (onPage)
+        {
+            try
+            {
+                await module.InvokeVoidAsync(
+                    "paintWindow",
+                    canvas,
+                    string.IsNullOrEmpty(rulerCanvas.Id) ? null : rulerCanvas,
+                    string.IsNullOrEmpty(studyScale.Id) ? null : studyScale,
+                    frame,
+                    WindowOrder(waves, filter, readStart, readSeconds, origin, span, columns),
+                    CurrentMark());
+            }
+            catch (JSException)
+            {
+                if (ticket == stripTicket)
+                    error = "Окно записи не открылось.";
+                return;
+            }
+        }
+        else
+        {
+            await module.InvokeVoidAsync(
+                "paintPacked",
+                canvas,
+                string.IsNullOrEmpty(rulerCanvas.Id) ? null : rulerCanvas,
+                string.IsNullOrEmpty(studyScale.Id) ? null : studyScale,
+                null,
+                frame,
+                packed,
+                metas,
+                CurrentMark());
+        }
         if (ticket != stripTicket)
             return;
         paintedProbes = probeMarks.Length;
@@ -1951,6 +1976,102 @@ public partial class Viewer : ComponentBase
             var gutter = await module.InvokeAsync<int>("scrollbar", stage);
             await module.InvokeVoidAsync("padRight", timebar, gutter);
         }
+    }
+
+    private PageOrder WindowOrder(TraceLead[] waves, DisplayFilter filter, double readStart, double readSeconds, double origin, double span, int columns)
+    {
+        var source = recording ?? throw new InvalidOperationException();
+        var file = held is LocalSlice;
+        var (from, to) = file ? source.ByteWindow(readStart, readSeconds) : (0L, 0L);
+        var wanted = new List<int>();
+        foreach (var lead in waves)
+        {
+            if (lead.Grid1 >= 0 && !wanted.Contains(lead.Grid1))
+                wanted.Add(lead.Grid1);
+            if (lead.Grid2 >= 0 && !wanted.Contains(lead.Grid2))
+                wanted.Add(lead.Grid2);
+        }
+
+        var signals = new PageSignal[wanted.Count];
+        for (var i = 0; i < wanted.Count; i++)
+        {
+            var index = wanted[i];
+            var signal = source.Signals[index];
+            signals[i] = new PageSignal
+            {
+                Index = index,
+                Offset = SignalOffset(index),
+                SamplesPerRecord = signal.SamplesPerRecord,
+                Rate = signal.SampleRateHz ?? 0,
+                DigitalMin = signal.DigitalMin,
+                DigitalSpan = signal.DigitalMax - signal.DigitalMin,
+                PhysicalMin = signal.PhysicalMin,
+                PhysicalSpan = signal.PhysicalMax - signal.PhysicalMin,
+            };
+        }
+
+        var leads = new PageLead[waves.Length];
+        for (var i = 0; i < waves.Length; i++)
+        {
+            var lead = waves[i];
+            var poly = IsPoly(lead);
+            leads[i] = new PageLead
+            {
+                A = lead.Grid1,
+                B = lead.Grid2,
+                Rate = lead.SampleRateHz,
+                Units = poly ? PolyUnits(lead) : 0,
+                Clip = poly,
+                Color = poly ? PolyInk : "",
+                Factor = poly ? VoltageFactor(lead) : 1,
+                Stages = LeadStages(lead, filter),
+            };
+        }
+
+        return new PageOrder
+        {
+            Source = file ? "file" : "study",
+            StudyId = StudyId ?? "",
+            ReadStart = readStart,
+            ReadSeconds = readSeconds,
+            Origin = origin,
+            Span = span,
+            Columns = columns,
+            ByteFrom = from,
+            ByteTo = to,
+            DataOrigin = source.AnnotationOrigin,
+            RecordBytes = source.AnnotationStride,
+            RecordSeconds = source.RecordDurationSeconds,
+            BytesPerSample = source.BytesPerSample,
+            Records = source.DataRecordCount,
+            Signals = signals,
+            Leads = leads,
+        };
+    }
+
+    private int SignalOffset(int index)
+    {
+        var source = recording ?? throw new InvalidOperationException();
+        var offset = 0;
+        var width = source.BytesPerSample;
+        for (var i = 0; i < index && i < source.Signals.Count; i++)
+            offset += source.Signals[i].SamplesPerRecord * width;
+        return offset;
+    }
+
+    private double[][] LeadStages(TraceLead lead, DisplayFilter filter)
+    {
+        if (IsPoly(lead))
+        {
+            return PolyLead.RoundsForDisplay(lead.Label)
+                ? DisplayFilterEngine.Coefficients(lead.SampleRateHz, new DisplayFilter(null, PolyLead.PulseDisplayLowPassHz, null))
+                : [];
+        }
+
+        if (filter.HighPassHz is null && filter.LowPassHz is null && filter.NotchHz is null)
+            return [];
+
+        return DisplayFilterEngine.Coefficients(lead.SampleRateHz, filter);
     }
 
     private static void PackGap(byte[] packed, int offset, int columns)
@@ -3607,6 +3728,50 @@ public partial class Viewer : ComponentBase
         public double Origin { get; set; }
         public double Span { get; set; }
         public Dictionary<string, ChannelPayload> Leads { get; set; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed class PageOrder
+    {
+        public string Source { get; set; } = "";
+        public string StudyId { get; set; } = "";
+        public double ReadStart { get; set; }
+        public double ReadSeconds { get; set; }
+        public double Origin { get; set; }
+        public double Span { get; set; }
+        public int Columns { get; set; }
+        public long ByteFrom { get; set; }
+        public long ByteTo { get; set; }
+        public long DataOrigin { get; set; }
+        public long RecordBytes { get; set; }
+        public double RecordSeconds { get; set; }
+        public int BytesPerSample { get; set; }
+        public int Records { get; set; }
+        public PageSignal[] Signals { get; set; } = [];
+        public PageLead[] Leads { get; set; } = [];
+    }
+
+    private sealed class PageSignal
+    {
+        public int Index { get; set; }
+        public int Offset { get; set; }
+        public int SamplesPerRecord { get; set; }
+        public double Rate { get; set; }
+        public double DigitalMin { get; set; }
+        public double DigitalSpan { get; set; }
+        public double PhysicalMin { get; set; }
+        public double PhysicalSpan { get; set; }
+    }
+
+    private sealed class PageLead
+    {
+        public int A { get; set; }
+        public int B { get; set; }
+        public double Rate { get; set; }
+        public double Units { get; set; }
+        public bool Clip { get; set; }
+        public string Color { get; set; } = "";
+        public double Factor { get; set; }
+        public double[][] Stages { get; set; } = [];
     }
 
     private sealed class PaintMeta
