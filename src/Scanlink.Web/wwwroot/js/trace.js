@@ -849,14 +849,18 @@ function covers(entry, start) {
 function stripFor(start) {
     let best = null;
     let bestRoom = -Infinity;
+    let bestHeight = -1;
     stripCache.forEach((item) => {
         if (!covers(item, start)) {
             return;
         }
         const end = item.frame.startSeconds + item.frame.visibleSeconds;
         const room = Math.min(start - item.frame.startSeconds, end - (start + item.viewSeconds));
-        if (room > bestRoom) {
+        const height = item.size ? item.size.height : 0;
+        const taller = height > bestHeight + 1;
+        if (taller || (Math.abs(height - bestHeight) <= 1 && room > bestRoom)) {
             bestRoom = room;
+            bestHeight = height;
             best = item;
         }
     });
@@ -896,7 +900,12 @@ function coveredAim(entry) {
     }
     const live = Number.isFinite(aimSeconds) ? aimSeconds : strip && strip.shown;
     if (!strip || !covers(strip, live)) {
-        return entry.shown;
+        return Number.isFinite(live) ? live : entry.shown;
+    }
+    // A strip drawn before the paper had its height stays on screen for its
+    // whole span. A taller one for that same time replaces it at once.
+    if (covers(entry, live) && entry.size && strip.size && entry.size.height > strip.size.height + 1) {
+        return live;
     }
     return null;
 }
@@ -1515,16 +1524,43 @@ function labelStackHeight(canvas) {
     return labels ? labels.offsetHeight : 0;
 }
 
+function stageClientHeight(canvas) {
+    if (!canvas || !canvas.closest) {
+        return 0;
+    }
+    const stage = canvas.closest(".stage");
+    return stage ? stage.clientHeight : 0;
+}
+
+function fitLabels(canvas, count, pitch) {
+    const sheet = canvas && canvas.closest ? canvas.closest(".sheet") : null;
+    const labels = sheet ? sheet.querySelectorAll(".label") : null;
+    if (!labels || labels.length !== count || !(pitch > 0)) {
+        return;
+    }
+    const font = pitch >= 20 ? 13 : pitch >= 14 ? 11 : 9;
+    labels.forEach((label) => {
+        label.style.height = pitch + "px";
+        label.style.fontSize = font + "px";
+    });
+}
+
 function paperSize(canvas, frame) {
     const dpr = window.devicePixelRatio || 1;
     const viewWidth = Math.max(1, canvas.parentElement.clientWidth);
     const stripPixels = numberOf(frame, "stripPixels", "StripPixels");
     const width = stripPixels > 0 ? stripPixels : viewWidth;
-    const pitch = frame.pitchPx;
+    let pitch = frame.pitchPx;
     const count = channelCount(frame);
     const trace = numberOf(frame, "traceHeight", "TraceHeight");
     const byRows = pitch > 0 && count > 0 ? pitch * count : 0;
-    const height = Math.max(trace, byRows);
+    let height = Math.max(trace, byRows);
+    const stageH = stageClientHeight(canvas);
+    if (stageH > height + 1 && count > 0) {
+        pitch = Math.max(1, Math.floor(stageH / count));
+        height = pitch * count;
+        fitLabels(canvas, count, pitch);
+    }
     return { dpr, width, height, pitch, count, viewWidth };
 }
 
@@ -1560,7 +1596,11 @@ function revealAt(canvas, startSeconds, hold) {
     const sx = frame.visibleSeconds > 0 ? ((startSeconds - frame.startSeconds) / frame.visibleSeconds) * size.width : 0;
     const sourceWidth = Math.min(Math.max(0, size.width - sx), frame.visibleSeconds > 0 ? (take / frame.visibleSeconds) * size.width : viewWidth);
     const stack = labelStackHeight(canvas);
-    const viewH = stack > size.height + 1 ? stack : size.height;
+    const stageH = stageClientHeight(canvas);
+    let viewH = size.height;
+    if (stack > viewH + 1 && (stageH <= 0 || stack <= stageH + 1)) {
+        viewH = stack;
+    }
     const viewSize = { dpr: size.dpr, width: viewWidth, height: viewH, pitch: size.pitch, count: size.count };
     const pxW = Math.floor(viewWidth * size.dpr);
     const pxH = Math.floor(viewH * size.dpr);
@@ -1568,7 +1608,7 @@ function revealAt(canvas, startSeconds, hold) {
         place(canvas, viewSize);
     } else {
         canvas.style.width = viewWidth + "px";
-        canvas.style.height = size.height + "px";
+        canvas.style.height = viewH + "px";
     }
     const ctx = canvas.getContext("2d");
     ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);

@@ -449,7 +449,7 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=40");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=41");
             resizeRef = DotNetObjectReference.Create(this);
             glideRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
@@ -1717,9 +1717,19 @@ public partial class Viewer : ComponentBase
     {
         if (module is null || string.IsNullOrEmpty(paper.Id))
             return;
+        try
+        {
+            await module.InvokeVoidAsync("letPaint");
+        }
+        catch (JSException)
+        {
+        }
+
         var changed = await ReadViewport();
         viewStart = Clamp(viewStart);
         await DrawCore();
+        if (await ReadViewport())
+            changed = true;
         if (changed)
             StateHasChanged();
     }
