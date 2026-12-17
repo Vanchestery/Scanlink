@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace Scanlink.Signal;
 
 /// <summary>Фильтры экрана. Пустая частота значит «выключен».</summary>
@@ -28,6 +30,23 @@ public static class DisplayFilterEngine
     {
         if (samples.Length == 0 || sampleRateHz <= 0)
             return;
+
+        var finite = true;
+        for (var i = 0; i < samples.Length; i++)
+        {
+            if (double.IsNaN(samples[i]))
+            {
+                finite = false;
+                break;
+            }
+        }
+
+        if (finite)
+        {
+            if (samples.Length >= 8)
+                FilterSegment(samples, sampleRateHz, filter);
+            return;
+        }
 
         var index = 0;
         while (index < samples.Length)
@@ -67,23 +86,31 @@ public static class DisplayFilterEngine
         if (pad < 1)
             return;
 
-        var extended = new double[samples.Length + pad * 2];
-        for (var i = 0; i < pad; i++)
-            extended[pad - 1 - i] = 2 * samples[0] - samples[i + 1];
-        Array.Copy(samples, 0, extended, pad, samples.Length);
-        for (var i = 0; i < pad; i++)
-            extended[pad + samples.Length + i] = 2 * samples[^1] - samples[^(i + 2)];
+        var length = samples.Length + pad * 2;
+        var extended = ArrayPool<double>.Shared.Rent(length);
+        try
+        {
+            for (var i = 0; i < pad; i++)
+                extended[pad - 1 - i] = 2 * samples[0] - samples[i + 1];
+            Array.Copy(samples, 0, extended, pad, samples.Length);
+            for (var i = 0; i < pad; i++)
+                extended[pad + samples.Length + i] = 2 * samples[^1] - samples[^(i + 2)];
 
-        Filter(extended, create());
-        Array.Reverse(extended);
-        Filter(extended, create());
-        Array.Reverse(extended);
-        Array.Copy(extended, pad, samples, 0, samples.Length);
+            Filter(extended, length, create());
+            Array.Reverse(extended, 0, length);
+            Filter(extended, length, create());
+            Array.Reverse(extended, 0, length);
+            Array.Copy(extended, pad, samples, 0, samples.Length);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(extended);
+        }
     }
 
-    private static void Filter(double[] samples, Biquad biquad)
+    private static void Filter(double[] samples, int count, Biquad biquad)
     {
-        for (var i = 0; i < samples.Length; i++)
+        for (var i = 0; i < count; i++)
             samples[i] = biquad.Process(samples[i]);
     }
 }

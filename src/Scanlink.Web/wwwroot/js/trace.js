@@ -740,6 +740,45 @@ export function draftChannel(index, lower, upper, unitsPerMm, clip, color) {
     drawTrace(draft.ctx, draft.size, draft.frame, channel, index);
 }
 
+export function paintPacked(canvas, ruler, scale, lane, frame, packed, metas, mark) {
+    if (!canvas || !frame || !packed || !metas || metas.length === 0) {
+        return;
+    }
+
+    beginDraft(canvas, frame);
+    const columns = Math.max(1, Math.floor(packed.length / 8 / metas.length));
+    const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
+    for (let index = 0; index < metas.length; index++) {
+        const meta = metas[index] || {};
+        const lower = new Array(columns);
+        const upper = new Array(columns);
+        const base = index * columns * 8;
+        for (let x = 0; x < columns; x++) {
+            const lo = view.getFloat32(base + x * 8, true);
+            const hi = view.getFloat32(base + x * 8 + 4, true);
+            lower[x] = Number.isNaN(lo) ? null : lo;
+            upper[x] = Number.isNaN(hi) ? null : hi;
+        }
+        draftChannel(
+            index,
+            lower,
+            upper,
+            Number(meta.units ?? meta.Units) || 0,
+            Boolean(meta.clip ?? meta.Clip),
+            meta.color || meta.Color || "");
+    }
+    commitDraft(canvas, mark || null);
+    if (ruler) {
+        drawRuler(ruler, frame);
+    }
+    if (lane) {
+        drawProbeLane(lane, frame);
+    }
+    if (scale) {
+        drawStudyScale(scale, frame);
+    }
+}
+
 export function cancelDraft() {
     draft = null;
 }

@@ -439,7 +439,7 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=32");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=33");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
             await ApplyStudyVideo();
@@ -1755,20 +1755,19 @@ public partial class Viewer : ComponentBase
             return;
 
         stripLock = true;
+        var instant = held is not DownloadHold hold || hold.File.Complete;
         var announce = false;
-        if (windowed)
+        if (!instant && windowed)
             announce = !quiet && WindowNeedsPaint();
-        else if (TryStrip(out var origin, out var span))
+        else if (!instant && TryStrip(out var origin, out var span))
             announce = !quiet && StripNeedsWork(origin, span);
         if (announce)
             await SetBusy(true);
         try
         {
-            if (windowed)
+            if (instant || windowed)
             {
                 await DrawWindow(ticket);
-                if (ticket == stripTicket && module is not null)
-                    await module.InvokeAsync<bool>("reveal", Clamp(viewStart));
                 return;
             }
 
@@ -1832,12 +1831,17 @@ public partial class Viewer : ComponentBase
 
     private async Task DrawWindow(int ticket)
     {
-        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || !TryWindow(out var origin, out var span))
+        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || !TryScreen(out var origin, out var span))
             return;
 
         var filter = new DisplayFilter(highPass, lowPass, notchHz);
         var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
-        await EnsurePane(origin, span);
+        var readStart = Math.Max(0, origin - pad);
+        var readSeconds = Math.Max(0.05, Math.Min(recording.RecordedSpanSeconds, origin + span + pad) - readStart);
+        if (held is LocalSlice)
+            await InstallLocal(readStart, readSeconds);
+        else if (windowed)
+            await EnsurePane(readStart, readSeconds);
         if (ticket != stripTicket)
             return;
 
@@ -1845,8 +1849,31 @@ public partial class Viewer : ComponentBase
         if (waves.Length == 0)
             return;
 
-        var columns = Math.Max(1, TapeTiles.ColumnAt(origin + span, PixelsPerSecond) - TapeTiles.ColumnAt(origin, PixelsPerSecond));
-        var visible = VisibleSeconds;
+        var columns = Math.Max(1, paperWidth);
+        var packed = new byte[waves.Length * columns * 8];
+        var metas = new PaintMeta[waves.Length];
+        for (var i = 0; i < waves.Length; i++)
+        {
+            if (ticket != stripTicket)
+                return;
+            var samples = ReadLead(waves[i], filter, readStart, readSeconds);
+            var (from, count) = TapeTiles.Slice(readStart, origin, span, waves[i].SampleRateHz, samples.Length);
+            if (count > 0)
+                PackColumns(samples.AsSpan(from, count), packed, i * columns * 8, columns);
+            else
+                PackGap(packed, i * columns * 8, columns);
+            var poly = IsPoly(waves[i]);
+            metas[i] = new PaintMeta
+            {
+                Units = poly ? PolyUnits(waves[i]) : 0,
+                Clip = poly,
+                Color = poly ? PolyInk : "",
+            };
+        }
+
+        if (ticket != stripTicket)
+            return;
+
         var frame = new DrawFrame
         {
             UvPerMm = uvPerMm,
@@ -1854,8 +1881,8 @@ public partial class Viewer : ComponentBase
             PitchPx = pitchPx,
             StartSeconds = origin,
             VisibleSeconds = span,
-            ViewSeconds = visible,
-            ShownSeconds = Clamp(viewStart),
+            ViewSeconds = span,
+            ShownSeconds = origin,
             StripPixels = columns,
             TraceHeight = pitchPx * waves.Length,
             Count = waves.Length,
@@ -1867,53 +1894,84 @@ public partial class Viewer : ComponentBase
             SheetSeconds = SheetSeconds,
             Notes = NotePayloads(waves),
         };
-        await module.InvokeVoidAsync("beginDraft", canvas, frame);
-        var open = true;
-        try
+        await module.InvokeVoidAsync(
+            "paintPacked",
+            canvas,
+            string.IsNullOrEmpty(rulerCanvas.Id) ? null : rulerCanvas,
+            string.IsNullOrEmpty(studyScale.Id) ? null : studyScale,
+            string.IsNullOrEmpty(probeLane.Id) ? null : probeLane,
+            frame,
+            packed,
+            metas,
+            CurrentMark());
+        if (ticket != stripTicket)
+            return;
+        stripOrigin = origin;
+        stripSpan = span;
+        if (!string.IsNullOrEmpty(stage.Id) && !string.IsNullOrEmpty(timebar.Id))
         {
-            for (var i = 0; i < waves.Length; i++)
+            var gutter = await module.InvokeAsync<int>("scrollbar", stage);
+            await module.InvokeVoidAsync("padRight", timebar, gutter);
+        }
+    }
+
+    private static void PackGap(byte[] packed, int offset, int columns)
+    {
+        for (var column = 0; column < columns; column++)
+        {
+            BitConverter.TryWriteBytes(packed.AsSpan(offset + column * 8), float.NaN);
+            BitConverter.TryWriteBytes(packed.AsSpan(offset + column * 8 + 4), float.NaN);
+        }
+    }
+
+    private static void PackColumns(ReadOnlySpan<double> samples, byte[] packed, int offset, int columns)
+    {
+        for (var column = 0; column < columns; column++)
+        {
+            var from = (int)((long)column * samples.Length / columns);
+            var to = (int)((long)(column + 1) * samples.Length / columns);
+            if (to <= from)
+                to = Math.Min(samples.Length, from + 1);
+
+            var min = double.PositiveInfinity;
+            var max = double.NegativeInfinity;
+            var any = false;
+            for (var i = from; i < to; i++)
             {
-                if (ticket != stripTicket)
-                    return;
-                var channel = RasterLead(waves[i], filter, pad, origin, span, columns);
-                var poly = IsPoly(waves[i]);
-                await module.InvokeVoidAsync(
-                    "draftChannel",
-                    i,
-                    channel.Lower,
-                    channel.Upper,
-                    poly ? PolyUnits(waves[i]) : 0,
-                    poly,
-                    poly ? PolyInk : "");
-                await Breathe();
+                var value = samples[i];
+                if (double.IsNaN(value))
+                    continue;
+                any = true;
+                if (value < min)
+                    min = value;
+                if (value > max)
+                    max = value;
             }
 
-            if (ticket != stripTicket)
-                return;
-            if (!string.IsNullOrEmpty(stage.Id) && !string.IsNullOrEmpty(timebar.Id))
+            var at = offset + column * 8;
+            if (!any)
             {
-                var gutter = await module.InvokeAsync<int>("scrollbar", stage);
-                await module.InvokeVoidAsync("padRight", timebar, gutter);
+                BitConverter.TryWriteBytes(packed.AsSpan(at), float.NaN);
+                BitConverter.TryWriteBytes(packed.AsSpan(at + 4), float.NaN);
             }
+            else
+            {
+                BitConverter.TryWriteBytes(packed.AsSpan(at), (float)min);
+                BitConverter.TryWriteBytes(packed.AsSpan(at + 4), (float)max);
+            }
+        }
+    }
 
-            await module.InvokeVoidAsync("commitDraft", canvas, CurrentMark());
-            open = false;
-            if (ticket != stripTicket)
-                return;
-            stripOrigin = origin;
-            stripSpan = span;
-            if (HasProbes && !string.IsNullOrEmpty(probeLane.Id))
-                await module.InvokeVoidAsync("drawProbeLane", probeLane, frame);
-            if (!string.IsNullOrEmpty(rulerCanvas.Id))
-                await module.InvokeVoidAsync("drawRuler", rulerCanvas, frame);
-            if (!string.IsNullOrEmpty(studyScale.Id))
-                await module.InvokeVoidAsync("drawStudyScale", studyScale, frame);
-        }
-        finally
-        {
-            if (open && module is not null)
-                await module.InvokeVoidAsync("cancelDraft");
-        }
+    private bool TryScreen(out double origin, out double span)
+    {
+        origin = 0;
+        span = 0;
+        if (recording is null || paperWidth < 40)
+            return false;
+
+        origin = Clamp(viewStart);
+        span = Math.Min(VisibleSeconds, Math.Max(0, recording.RecordedSpanSeconds - origin));
+        return span >= 0.05;
     }
 
     private async Task DrawStrip(int ticket)
@@ -2521,6 +2579,8 @@ public partial class Viewer : ComponentBase
     {
         if (windowed || cachePumping || recording is null)
             return;
+        if (held is not DownloadHold pending || pending.File.Complete)
+            return;
         cachePumping = true;
         _ = Pump();
     }
@@ -2592,7 +2652,7 @@ public partial class Viewer : ComponentBase
 
     private double[] Curve(int index, double start, double seconds)
     {
-        if (windowed)
+        if (windowed && held is not LocalSlice)
             return pane?.Read(index, start, seconds) ?? [];
         return recording!.ReadPhysical(index, start, seconds).Samples;
     }
@@ -3425,6 +3485,13 @@ public partial class Viewer : ComponentBase
         public double Origin { get; set; }
         public double Span { get; set; }
         public Dictionary<string, ChannelPayload> Leads { get; set; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed class PaintMeta
+    {
+        public double Units { get; set; }
+        public bool Clip { get; set; }
+        public string Color { get; set; } = "";
     }
 
     private sealed class ChannelPayload
