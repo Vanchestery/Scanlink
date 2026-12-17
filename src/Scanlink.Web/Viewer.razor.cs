@@ -62,6 +62,7 @@ public partial class Viewer : ComponentBase
     private bool infoOpen;
 
     private IJSObjectReference? module;
+    private InputFile? filePicker;
     private DotNetObjectReference<Viewer>? resizeRef;
     private ElementReference stage;
     private ElementReference paper;
@@ -438,7 +439,7 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=31");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=32");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
             await ApplyStudyVideo();
@@ -921,6 +922,13 @@ public partial class Viewer : ComponentBase
         await InvokeAsync(StateHasChanged);
         try
         {
+            if (await TryOpenLocalWindow(file))
+            {
+                studyVideoUrl = null;
+                await ApplyStudyVideo();
+                return;
+            }
+
             var buffer = new MemoryStream(capacity: (int)Math.Min(file.Size, int.MaxValue));
             await using (var input = file.OpenReadStream(MaxBytes))
                 await input.CopyToAsync(buffer);
@@ -1730,7 +1738,7 @@ public partial class Viewer : ComponentBase
             return true;
 
         var visible = VisibleSeconds;
-        var margin = visible * (playing ? 0.85 : 0.3);
+        var margin = visible * (windowed ? 0.12 : playing ? 0.85 : 0.3);
         var before = viewStart - stripOrigin;
         var after = stripOrigin + stripSpan - (viewStart + visible);
         var canBack = stripOrigin > 0.05;
@@ -1824,7 +1832,7 @@ public partial class Viewer : ComponentBase
 
     private async Task DrawWindow(int ticket)
     {
-        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || !TryStrip(out var origin, out var span))
+        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || !TryWindow(out var origin, out var span))
             return;
 
         var filter = new DisplayFilter(highPass, lowPass, notchHz);
@@ -1898,7 +1906,7 @@ public partial class Viewer : ComponentBase
                 await module.InvokeVoidAsync("drawProbeLane", probeLane, frame);
             if (!string.IsNullOrEmpty(rulerCanvas.Id))
                 await module.InvokeVoidAsync("drawRuler", rulerCanvas, frame);
-            if (HasProbes && !string.IsNullOrEmpty(studyScale.Id))
+            if (!string.IsNullOrEmpty(studyScale.Id))
                 await module.InvokeVoidAsync("drawStudyScale", studyScale, frame);
         }
         finally
@@ -1998,7 +2006,7 @@ public partial class Viewer : ComponentBase
                 await module.InvokeVoidAsync("drawProbeLane", probeLane, frame);
             if (!string.IsNullOrEmpty(rulerCanvas.Id))
                 await module.InvokeVoidAsync("drawRuler", rulerCanvas, frame);
-            if (HasProbes && !string.IsNullOrEmpty(studyScale.Id))
+            if (!string.IsNullOrEmpty(studyScale.Id))
                 await module.InvokeVoidAsync("drawStudyScale", studyScale, frame);
         }
         finally
@@ -2180,6 +2188,23 @@ public partial class Viewer : ComponentBase
             chunks = new WaveChunk?[count];
     }
 
+    private bool TryWindow(out double origin, out double span)
+    {
+        origin = 0;
+        span = 0;
+        if (recording is null || paperWidth < 40)
+            return false;
+
+        var visible = VisibleSeconds;
+        var shown = Clamp(viewStart);
+        var behind = Math.Min(1, visible * 0.2);
+        origin = Math.Max(0, shown - behind);
+        var ahead = Math.Min(1, visible * 0.2);
+        var covered = Math.Min(visible, Math.Max(0, recording.RecordedSpanSeconds - shown));
+        span = Math.Min(recording.RecordedSpanSeconds - origin, shown - origin + covered + ahead);
+        return span >= 0.05;
+    }
+
     private bool TryStrip(out double origin, out double span)
     {
         origin = 0;
@@ -2248,30 +2273,164 @@ public partial class Viewer : ComponentBase
 
     private async Task EnsurePane(double start, double seconds)
     {
-        if (!windowed || recording is null || string.IsNullOrEmpty(StudyId))
+        if (!windowed || recording is null)
             return;
 
         var pad = DisplayFilterEngine.RecommendedPadSeconds(new DisplayFilter(highPass, lowPass, notchHz));
-        var needFrom = Math.Max(0, start - pad);
-        var needTo = Math.Min(recording.RecordedSpanSeconds, start + seconds + pad);
-        if (pane is not null && pane.Covers(needFrom, Math.Max(0, needTo - needFrom)))
-            return;
-
-        var visible = Math.Max(VisibleSeconds, 1);
         var full = recording.RecordedSpanSeconds;
-        var origin = Math.Min(Math.Max(0, viewStart - visible), Math.Max(0, start));
-        var end = Math.Max(Math.Min(full, viewStart + visible * 2), Math.Min(full, start + seconds));
-        var span = Math.Max(0.05, end - origin);
-        if (span > SampleWindow.MaxSeconds)
+        var needFrom = Math.Max(0, start - pad);
+        var needTo = Math.Min(full, start + Math.Max(0, seconds) + pad);
+        var need = Math.Max(0.05, needTo - needFrom);
+        var fastest = 1d;
+        foreach (var lead in Leads)
+            fastest = Math.Max(fastest, lead.SampleRateHz);
+        var cap = Math.Min(SampleWindow.MaxSeconds, SampleWindow.MaxSamples / fastest);
+        if (need > cap)
         {
-            origin = Math.Max(0, start);
-            span = Math.Min(SampleWindow.MaxSeconds, Math.Max(0.05, full - origin));
+            needFrom = Math.Max(0, start);
+            need = Math.Min(cap, Math.Max(0.05, full - needFrom));
         }
 
-        var next = await Door.StudySamples(StudyId, origin, span);
+        if (pane is not null && pane.Covers(needFrom, need) && PaneHasLeads())
+            return;
+
+        if (held is LocalSlice)
+        {
+            if (!await InstallLocal(needFrom, need))
+                throw new IOException("Окно записи не открылось.");
+            var series = new List<SampleSeries>();
+            foreach (var lead in Leads)
+            {
+                AddSeries(series, lead.Grid1, needFrom, need);
+                if (lead.Grid2 >= 0)
+                    AddSeries(series, lead.Grid2, needFrom, need);
+            }
+
+            pane = SampleWindow.Of(needFrom, need, series);
+            return;
+        }
+
+        if (string.IsNullOrEmpty(StudyId))
+            return;
+
+        var next = await Door.StudySamples(StudyId, needFrom, need);
         if (next is null)
             throw new IOException("Окно записи не открылось.");
         pane = next;
+    }
+
+    private bool PaneHasLeads()
+    {
+        if (pane is null)
+            return false;
+        foreach (var lead in Leads)
+        {
+            if (!pane.Contains(lead.Grid1))
+                return false;
+            if (lead.Grid2 >= 0 && !pane.Contains(lead.Grid2))
+                return false;
+        }
+
+        return true;
+    }
+
+    private void AddSeries(List<SampleSeries> series, int index, double start, double seconds)
+    {
+        if (recording is null || series.Exists(item => item.Index == index))
+            return;
+        if ((uint)index >= (uint)recording.Signals.Count)
+            return;
+        var signal = recording.Signals[index];
+        if (signal.IsAnnotation || signal.SampleRateHz is not > 0)
+            return;
+        var taken = recording.ReadPhysical(index, start, seconds);
+        series.Add(new SampleSeries(index, taken.SampleRateHz, taken.Samples));
+    }
+
+    private async Task<bool> InstallLocal(double start, double seconds)
+    {
+        if (held is not LocalSlice slice || recording is null || module is null)
+            return false;
+
+        var origin = Math.Max(0, start);
+        var span = Math.Max(0.05, seconds);
+        var (from, to) = recording.ByteWindow(origin, span);
+        if (to < from)
+            to = from;
+        var bytes = await module.InvokeAsync<byte[]>("readFileRange", from, to);
+        if (bytes is null || bytes.LongLength < to - from)
+            throw new IOException("Кусок файла не прочитался.");
+        slice.Window(from, bytes);
+        return true;
+    }
+
+    private async Task<bool> TryOpenLocalWindow(IBrowserFile file)
+    {
+        if (module is null || filePicker?.Element is not ElementReference picker || string.IsNullOrEmpty(picker.Id))
+            return false;
+
+        long size;
+        try
+        {
+            size = await module.InvokeAsync<long>("keepFile", picker);
+        }
+        catch (JSException)
+        {
+            return false;
+        }
+
+        if (size <= 0 || size != file.Size)
+            return false;
+
+        try
+        {
+            var head = await module.InvokeAsync<byte[]>("readFileRange", 0, 256);
+            var headerLen = HeaderBytes(head);
+            if (headerLen < 256 || headerLen > file.Size || headerLen > 256 * 1025)
+                return false;
+            var header = headerLen <= head.Length
+                ? head
+                : await module.InvokeAsync<byte[]>("readFileRange", 0, headerLen);
+            if (header.Length < headerLen)
+                return false;
+
+            var slice = new LocalSlice(file.Size);
+            slice.Prefix(header);
+            EdfRecording opened;
+            try
+            {
+                opened = EdfReader.Open(slice);
+            }
+            catch (EdfFormatException)
+            {
+                slice.Dispose();
+                return false;
+            }
+
+            if (opened.RecordDurationSeconds <= 0
+                || opened.DataRecordCount <= 0
+                || opened.Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD)
+            {
+                opened.Dispose();
+                slice.Dispose();
+                return false;
+            }
+
+            Swap(opened, slice, file.Name, remoteWindow: true);
+            return true;
+        }
+        catch (JSException)
+        {
+            return false;
+        }
+    }
+
+    private static int HeaderBytes(byte[] head)
+    {
+        if (head.Length < 256)
+            return 0;
+        var text = System.Text.Encoding.ASCII.GetString(head, 184, 8).Trim();
+        return int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : 0;
     }
 
     private async Task ComputeChunk(int index, int epoch)
@@ -3526,6 +3685,33 @@ public partial class Viewer : ComponentBase
         return bins;
     }
 
+    private async Task<BandSample[]> LocalAeeg(EdfRecording source, int index, double rate, int ticket)
+    {
+        var span = source.RecordedSpanSeconds;
+        var bins = new BandSample[AmplitudeIntegrated.BinCount(span)];
+        Array.Fill(bins, BandSample.Empty);
+        const double chunk = 120;
+        const double pad = 8;
+        for (var origin = 0.0; origin < span; origin += chunk)
+        {
+            if (ticket != aeegTicket)
+                return bins;
+
+            var keepEnd = Math.Min(span, origin + chunk);
+            var readStart = Math.Max(0, origin - pad);
+            var readEnd = Math.Min(span, keepEnd + pad);
+            if (!await InstallLocal(readStart, Math.Max(0.05, readEnd - readStart)))
+                continue;
+            var samples = source.ReadPhysical(index, readStart, readEnd - readStart).Samples;
+            if (samples.Length < 8)
+                continue;
+            DisplayFilterEngine.Apply(samples, rate, new DisplayFilter(AmplitudeIntegrated.HighPassHz, AmplitudeIntegrated.LowPassHz, null));
+            AmplitudeIntegrated.WriteBins(samples, rate, readStart, bins, origin, keepEnd);
+        }
+
+        return bins;
+    }
+
     private async Task ComputeAeeg()
     {
         var ticket = ++aeegTicket;
@@ -3550,6 +3736,16 @@ public partial class Viewer : ComponentBase
                     continue;
                 if (PolyLead.IsNamed(signal.Label) || !AmplitudeIntegrated.BandFits(rate))
                     continue;
+
+                if (windowed && held is LocalSlice)
+                {
+                    var localBins = await LocalAeeg(source, signal.Index, rate, ticket);
+                    if (ticket != aeegTicket || recording != source)
+                        return;
+                    list.Add(new AeegSeries(signal.Index, signal.Label.Trim(), localBins));
+                    await LetPaint();
+                    continue;
+                }
 
                 if (windowed)
                 {

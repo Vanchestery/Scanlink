@@ -23,6 +23,23 @@ public sealed class SampleWindow
 
     public double Span { get; }
 
+    public bool Contains(int signal) => _channels.ContainsKey(signal);
+
+    public static SampleWindow Of(double origin, double span, IReadOnlyList<SampleSeries> series)
+    {
+        var channels = new Dictionary<int, Channel>(series.Count);
+        foreach (var item in series)
+        {
+            var count = Math.Min(item.Samples.Length, MaxSamples);
+            var values = new float[count];
+            for (var i = 0; i < count; i++)
+                values[i] = (float)item.Samples[i];
+            channels[item.Index] = new Channel(item.Rate, values);
+        }
+
+        return new SampleWindow(origin, span, channels);
+    }
+
     public bool Covers(double start, double seconds)
     {
         if (seconds <= 0)

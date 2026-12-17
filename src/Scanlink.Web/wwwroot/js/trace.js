@@ -311,6 +311,27 @@ function wireVideoControls(panel) {
     });
 }
 
+let localFile = null;
+
+export function keepFile(input) {
+    localFile = input && input.files && input.files[0] ? input.files[0] : null;
+    return localFile ? localFile.size : 0;
+}
+
+export async function readFileRange(start, end) {
+    if (!localFile) {
+        return new Uint8Array(0);
+    }
+
+    const from = Math.max(0, Number(start) || 0);
+    const to = Math.min(localFile.size, Number(end) || 0);
+    if (to <= from) {
+        return new Uint8Array(0);
+    }
+
+    return new Uint8Array(await localFile.slice(from, to).arrayBuffer());
+}
+
 function clock(seconds) {
     const whole = Math.max(0, Math.floor(seconds));
     return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
@@ -1532,6 +1553,14 @@ export function drawStudyScale(canvas, frame) {
             ctx.fillRect(left, 0, right - left, height);
         });
     }
+
+    ctx.fillStyle = "#3d4a5c";
+    ctx.font = "11px Segoe UI, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillText(clock(0), 8, height / 2);
+    const endLabel = clock(duration);
+    const wide = ctx.measureText(endLabel).width;
+    ctx.fillText(endLabel, Math.max(28, width - wide - 8), height / 2);
 
     const input = canvas.parentElement.querySelector("input.scrub");
     watchStudyTip(input, duration);

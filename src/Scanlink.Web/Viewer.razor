@@ -7,7 +7,7 @@
                 <label class="button ghost tool file">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5z" /></svg>
                     Открыть
-                    <InputFile OnChange="OpenFile" accept=".edf,.bdf,.EDF,.BDF" disabled="@loading" />
+                    <InputFile @ref="filePicker" OnChange="OpenFile" accept=".edf,.bdf,.EDF,.BDF" disabled="@loading" />
                 </label>
             </div>
             <div class="tool-group">
@@ -421,21 +421,14 @@
                             <span style="left:@mark.Left">@mark.Text</span>
                         }
                     </div>
-                    @if (HasProbes)
-                    {
-                        <div class="study-scale">
-                            <canvas @ref="studyScale"></canvas>
-                            <input class="scrub no-print" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
-                                   value="@viewStart.ToString(System.Globalization.CultureInfo.InvariantCulture)"
-                                   @oninput="Slide" />
-                        </div>
-                    }
-                    else
-                    {
+                    <div class="study-scale">
+                        <canvas @ref="studyScale"></canvas>
                         <input class="scrub no-print" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
                                value="@viewStart.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                               title="Место во всей записи"
+                               aria-label="Место во всей записи"
                                @oninput="Slide" />
-                    }
+                    </div>
                 </div>
             </footer>
         }

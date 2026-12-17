@@ -170,11 +170,34 @@ public sealed class EdfRecording : IDisposable
         }
 
         Array.Fill(samples, double.NaN);
-        var onsets = Onsets();
         var windowEnd = startSeconds + seconds;
-        for (var record = 0; record < onsets.Length; record++)
+        var continuous = Kind is not EdfFileKind.EdfPlusD and not EdfFileKind.BdfPlusD;
+        int firstRecord;
+        int lastRecord;
+        double[]? onsets = null;
+        if (continuous)
         {
-            var recordStart = onsets[record];
+            firstRecord = (int)Math.Floor(startSeconds / RecordDurationSeconds);
+            if (firstRecord < 0)
+                firstRecord = 0;
+            if (firstRecord >= DataRecordCount)
+                firstRecord = DataRecordCount - 1;
+            lastRecord = (int)Math.Floor((windowEnd - 1e-9) / RecordDurationSeconds);
+            if (lastRecord < firstRecord)
+                lastRecord = firstRecord;
+            if (lastRecord >= DataRecordCount)
+                lastRecord = DataRecordCount - 1;
+        }
+        else
+        {
+            onsets = Onsets();
+            firstRecord = 0;
+            lastRecord = onsets.Length - 1;
+        }
+
+        for (var record = firstRecord; record <= lastRecord; record++)
+        {
+            var recordStart = continuous ? record * RecordDurationSeconds : onsets![record];
             var recordEnd = recordStart + RecordDurationSeconds;
             if (recordEnd <= startSeconds || recordStart >= windowEnd)
                 continue;
