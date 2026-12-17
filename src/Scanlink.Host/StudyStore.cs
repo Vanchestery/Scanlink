@@ -53,7 +53,10 @@ public sealed record StudyCard(
     bool Delivered = false,
     bool NeedsRelease = false,
     bool AnswerFresh = false,
-    bool Unsigned = false);
+    bool Unsigned = false,
+    bool TapeReady = false,
+    bool UnsignedSent = false,
+    bool SignedSent = false);
 
 public sealed record StudyFacts(
     string Id,
@@ -369,28 +372,35 @@ public sealed class StudyStore
         }
     }
 
-    public (Stream Stream, string FileName)? OpenProtocol(string id, string login, DoorRole role)
+    public (Stream Stream, string FileName)? OpenProtocol(string id, string login, DoorRole role) =>
+        OpenPaper(id, login, role, item => item.ProtocolReady, item => role == DoorRole.Doctor || UnsignedSent(item), ProtocolPath, PaperName);
+
+    public StudyFault SaveTape(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf)
     {
         if (role != DoorRole.Doctor)
-            return null;
+            return StudyFault.Missing;
+        if (pdf.Length == 0 || !LooksLikePdf(pdf))
+            return StudyFault.Type;
+        if (pdf.Length > MaxBytes)
+            return StudyFault.Size;
 
-        string full;
-        string clientName;
-        string stored;
         lock (gate)
         {
             var item = Owned(id, login, role);
-            if (item is null || !item.ProtocolReady)
-                return null;
-            full = ProtocolPath(item.Id);
-            clientName = item.ClientName;
-            stored = item.Stored;
+            if (item is null)
+                return StudyFault.Missing;
+            File.WriteAllBytes(TapePath(item.Id), pdf);
+            item.TapeReady = true;
+            Save();
+            return StudyFault.None;
         }
-
-        if (!File.Exists(full))
-            return null;
-        return (File.OpenRead(full), PaperName(clientName, stored));
     }
+
+    public (Stream Stream, string FileName)? OpenTape(string id, string login, DoorRole role) =>
+        OpenPaper(id, login, role, item => item.TapeReady, item => role == DoorRole.Doctor || UnsignedSent(item) || SignedSent(item), TapePath, TapeName);
+
+    public (Stream Stream, string FileName)? OpenSigned(string id, string login, DoorRole role) =>
+        OpenPaper(id, login, role, item => item.SignedReady, item => role == DoorRole.Doctor || SignedSent(item), SignedPath, SignedName);
 
     public StudyFault SaveSigned(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf)
     {
@@ -429,6 +439,7 @@ public sealed class StudyStore
                 return StudyFault.Missing;
             File.Copy(signed, ReleasedPath(item.Id), overwrite: true);
             item.DeliveredAt = DateTimeOffset.UtcNow;
+            item.SignedReleased = true;
             item.Unsigned = false;
             item.AnswerSeen = false;
             if (charge is int rubles && item.ChargedRubles is null)
@@ -453,6 +464,7 @@ public sealed class StudyStore
                 return StudyFault.Missing;
             File.Copy(protocol, ReleasedPath(item.Id), overwrite: true);
             item.DeliveredAt = DateTimeOffset.UtcNow;
+            item.UnsignedReleased = true;
             item.Unsigned = true;
             item.AnswerSeen = false;
             if (charge is int rubles && item.ChargedRubles is null)
@@ -480,11 +492,7 @@ public sealed class StudyStore
                 return null;
             clientName = item.ClientName;
             stored = item.Stored;
-            if (!item.AnswerSeen)
-            {
-                item.AnswerSeen = true;
-                Save();
-            }
+            NoteSeen(item);
         }
 
         return (File.OpenRead(full), PaperName(clientName, stored));
@@ -528,11 +536,60 @@ public sealed class StudyStore
         }
     }
 
+    private (Stream Stream, string FileName)? OpenPaper(
+        string id,
+        string login,
+        DoorRole role,
+        Func<Item, bool> ready,
+        Func<Item, bool> allowed,
+        Func<string, string> path,
+        Func<string, string, string> name)
+    {
+        string full;
+        string fileName;
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null || !ready(item) || !allowed(item))
+                return null;
+            full = path(item.Id);
+            if (!File.Exists(full))
+                return null;
+            fileName = name(item.ClientName, item.Stored);
+            if (role != DoorRole.Doctor)
+                NoteSeen(item);
+        }
+
+        return (File.OpenRead(full), fileName);
+    }
+
+    private void NoteSeen(Item item)
+    {
+        if (item.AnswerSeen)
+            return;
+        item.AnswerSeen = true;
+        Save();
+    }
+
+    private static bool UnsignedSent(Item item) =>
+        item.UnsignedReleased || (item.Unsigned && item.DeliveredAt is not null);
+
+    private static bool SignedSent(Item item) =>
+        item.SignedReleased || (item.DeliveredAt is not null && !item.Unsigned && item.SignedReady);
+
     private string ProtocolPath(string id) => Path.Combine(directory, id + ".protocol.pdf");
+
+    private string TapePath(string id) => Path.Combine(directory, id + ".tape.pdf");
 
     private string SignedPath(string id) => Path.Combine(directory, id + ".signed.pdf");
 
     private string ReleasedPath(string id) => Path.Combine(directory, id + ".released.pdf");
+
+    private string TapeName(string clientName, string stored) =>
+        ProtocolNames.Tape(PatientPassport.Split(clientName).Surname, ExamStart(stored));
+
+    private string SignedName(string clientName, string stored) =>
+        ProtocolNames.Signed(PatientPassport.Split(clientName).Surname, ExamStart(stored));
 
     public StudyFault RemoveShot(string id, string shotId, string login, DoorRole role)
     {
@@ -921,9 +978,12 @@ public sealed class StudyStore
             item.ProtocolReady,
             item.SignedReady,
             item.DeliveredAt is not null,
-            item.SignedReady && (item.DeliveredAt is null || item.SignedAt > item.DeliveredAt),
+            item.SignedReady && (!item.SignedReleased || item.SignedAt > item.DeliveredAt),
             item.DeliveredAt is not null && !item.AnswerSeen,
-            item.Unsigned && item.DeliveredAt is not null);
+            item.Unsigned && item.DeliveredAt is not null,
+            item.TapeReady,
+            UnsignedSent(item),
+            SignedSent(item));
     }
 
     private static StudyFacts ToFacts(Item item) => new(
@@ -998,9 +1058,12 @@ public sealed class StudyStore
         public List<long> TelegramMessages { get; set; } = [];
         public List<string> Shots { get; set; } = [];
         public bool ProtocolReady { get; set; }
+        public bool TapeReady { get; set; }
         public bool SignedReady { get; set; }
         public DateTimeOffset? SignedAt { get; set; }
         public DateTimeOffset? DeliveredAt { get; set; }
+        public bool UnsignedReleased { get; set; }
+        public bool SignedReleased { get; set; }
         public bool Unsigned { get; set; }
         public bool AnswerSeen { get; set; }
     }

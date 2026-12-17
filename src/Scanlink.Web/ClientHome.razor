@@ -88,10 +88,25 @@
                 {
                     <li>
                         <StudyFacts Item="item" />
-                        @if (item.Delivered)
+                        @if (item.Delivered || item.UnsignedSent || item.SignedSent)
                         {
                             <div class="request-actions">
-                                <a class="button" href="@($"api/studies/{item.Id}/conclusion.pdf")" @onclick="ReloadSoon">Скачать заключение</a>
+                                @if (item.UnsignedSent)
+                                {
+                                    <a class="button" href="@($"api/studies/{item.Id}/protocol")" @onclick="ReloadSoon">Неподписанный</a>
+                                }
+                                @if (item.SignedSent)
+                                {
+                                    <a class="button" href="@($"api/studies/{item.Id}/signed")" @onclick="ReloadSoon">Подписанный</a>
+                                }
+                                @if (item.TapeReady && (item.UnsignedSent || item.SignedSent))
+                                {
+                                    <a class="button ghost" href="@($"api/studies/{item.Id}/tape")" @onclick="ReloadSoon">Лента</a>
+                                }
+                                @if (item.Delivered && !item.UnsignedSent && !item.SignedSent)
+                                {
+                                    <a class="button" href="@($"api/studies/{item.Id}/conclusion.pdf")" @onclick="ReloadSoon">Скачать заключение</a>
+                                }
                             </div>
                         }
                         @if (item.VideoName.Length > 0 && !item.VideoReady)

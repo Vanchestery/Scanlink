@@ -575,11 +575,15 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
-    public async Task<bool> SaveProtocol(string id, byte[] pdf)
+    public async Task<bool> SaveProtocol(string id, byte[] pdf) => await SavePdf(id, "protocol", pdf);
+
+    public async Task<bool> SaveTape(string id, byte[] pdf) => await SavePdf(id, "tape", pdf);
+
+    private async Task<bool> SavePdf(string id, string kind, byte[] pdf)
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, "api/studies/" + Uri.EscapeDataString(id) + "/protocol");
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/studies/" + Uri.EscapeDataString(id) + "/" + kind);
             request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
             request.Content = new ByteArrayContent(pdf);
             request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
@@ -789,7 +793,10 @@ public sealed record StudyCard(
     bool Delivered = false,
     bool NeedsRelease = false,
     bool AnswerFresh = false,
-    bool Unsigned = false);
+    bool Unsigned = false,
+    bool TapeReady = false,
+    bool UnsignedSent = false,
+    bool SignedSent = false);
 
 public sealed record OrganizationAccount(string Login, string Name, int Debt, int Routine, int Day, int Night, int Full, bool Confirmed = false);
 

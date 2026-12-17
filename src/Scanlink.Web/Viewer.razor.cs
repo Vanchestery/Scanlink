@@ -3134,8 +3134,20 @@ public partial class Viewer : ComponentBase
         var bytes = await PrepareTrace();
         if (bytes is null || module is null)
             return;
+        var kept = await KeepTape(bytes);
         await module.InvokeVoidAsync("downloadFile", "Лента ЭЭГ.pdf", bytes);
-        printOpen = false;
+        if (kept)
+            printOpen = false;
+    }
+
+    private async Task<bool> KeepTape(byte[] bytes)
+    {
+        if (string.IsNullOrEmpty(StudyId))
+            return true;
+        if (await Door.SaveTape(StudyId, bytes))
+            return true;
+        printError = "Лента не сохранилась в запросе.";
+        return false;
     }
 
     private async Task PrintTrace()
@@ -3152,6 +3164,7 @@ public partial class Viewer : ComponentBase
             var bytes = await PrepareTrace();
             if (bytes is null)
                 return;
+            await KeepTape(bytes);
             await module.InvokeVoidAsync("printPdf", bytes);
         }
         finally

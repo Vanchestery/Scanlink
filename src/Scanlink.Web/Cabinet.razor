@@ -189,13 +189,21 @@
                             @if (item.ProtocolReady)
                             {
                                 <a class="button ghost" href="@($"api/studies/{item.Id}/protocol")">Протокол</a>
+                                @if (item.TapeReady)
+                                {
+                                    <a class="button ghost" href="@($"api/studies/{item.Id}/tape")">Лента PDF</a>
+                                }
                                 <label class="button ghost file">
                                     <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M11.1 1.6a1.4 1.4 0 0 1 2 2L6.2 10.5l-2.5.6.6-2.5 6.8-6.9zM2.2 13h11.6v1.2H2.2z" /></svg>
                                     Подписанный
                                     <InputFile OnChange="args => UploadSigned(item, args)" accept=".pdf,application/pdf" />
                                 </label>
+                                @if (item.SignedReady)
+                                {
+                                    <a class="button ghost" href="@($"api/studies/{item.Id}/signed")">Открыть подписанный</a>
+                                }
                                 <button class="button ghost" type="button" @onclick="() => SendToClient(item)" disabled="@(!item.NeedsRelease || releasing == item.Id)">Клиенту</button>
-                                <button class="button ghost" type="button" @onclick="() => SendUnsigned(item)" disabled="@(item.Delivered || releasing == item.Id)">Отправить не подписанный</button>
+                                <button class="button ghost" type="button" @onclick="() => SendUnsigned(item)" disabled="@(item.UnsignedSent || releasing == item.Id)">Отправить не подписанный</button>
                             }
                         </div>
                         @if (actionNotes.TryGetValue(item.Id, out var actionNote) && actionNote is not null)
@@ -413,7 +421,7 @@
 
     private async Task SendUnsigned(StudyCard item)
     {
-        if (item.Delivered || releasing is not null)
+        if (item.UnsignedSent || releasing is not null)
             return;
         releasing = item.Id;
         actionNotes[item.Id] = null;

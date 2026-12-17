@@ -146,6 +146,15 @@ public sealed class PracticeDoor
     public (Stream Stream, string FileName)? OpenProtocol(string id, string login, DoorRole role) =>
         studies.OpenProtocol(id, login, role);
 
+    public StudyFault SaveTape(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf) =>
+        studies.SaveTape(id, login, role, pdf);
+
+    public (Stream Stream, string FileName)? OpenTape(string id, string login, DoorRole role) =>
+        studies.OpenTape(id, login, role);
+
+    public (Stream Stream, string FileName)? OpenSigned(string id, string login, DoorRole role) =>
+        studies.OpenSigned(id, login, role);
+
     public StudyFault SaveSigned(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf) =>
         studies.SaveSigned(id, login, role, pdf);
 

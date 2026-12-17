@@ -210,6 +210,55 @@ public class StudyStoreTests
         Assert.Null(door.ReadConclusion(id, "mira", DoorRole.Client));
     }
 
+    [Fact]
+    public void Unsigned_protocol_and_signed_file_both_stay_open()
+    {
+        using var door = Open();
+        door.Register("Лена", "lena", "password-client-9");
+        using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
+        var id = door.Submit("lena", "Лена", "night.edf", file, "").Card!.Id;
+        var protocol = "%PDF-1.4\nprotocol"u8.ToArray();
+        var tape = "%PDF-1.4\ntape"u8.ToArray();
+        var signed = "%PDF-1.4\nsigned"u8.ToArray();
+
+        Assert.Equal(StudyFault.None, door.SaveProtocol(id, protocol));
+        Assert.Equal(StudyFault.None, door.SaveTape(id, tape));
+        Assert.Equal(StudyFault.None, door.SaveSigned(id, signed));
+        Assert.Null(door.ReadProtocol(id, "lena", DoorRole.Client));
+        Assert.Null(door.ReadSigned(id, "lena", DoorRole.Client));
+        Assert.Null(door.ReadTape(id, "lena", DoorRole.Client));
+        using (var doctorTape = door.ReadTape(id, "yan", DoorRole.Doctor)!.Value.Stream)
+            Assert.True(doctorTape.Length > 0);
+        using (var doctorSigned = door.ReadSigned(id, "yan", DoorRole.Doctor)!.Value.Stream)
+            Assert.True(doctorSigned.Length > 0);
+
+        Assert.Equal(StudyFault.None, door.ReleaseUnsigned(id));
+        Assert.Equal("protocol", TextAfter(door.ReadProtocol(id, "lena", DoorRole.Client)));
+        Assert.Equal("tape", TextAfter(door.ReadTape(id, "lena", DoorRole.Client)));
+        Assert.Null(door.ReadSigned(id, "lena", DoorRole.Client));
+        Assert.True(door.List("yan", DoorRole.Doctor)[0].NeedsRelease);
+
+        Assert.Equal(StudyFault.None, door.Release(id));
+        var owner = door.List("lena", DoorRole.Client)[0];
+        Assert.True(owner.UnsignedSent);
+        Assert.True(owner.SignedSent);
+        Assert.True(owner.TapeReady);
+        Assert.Equal("protocol", TextAfter(door.ReadProtocol(id, "lena", DoorRole.Client)));
+        Assert.Equal("signed", TextAfter(door.ReadSigned(id, "lena", DoorRole.Client)));
+        Assert.Equal("tape", TextAfter(door.ReadTape(id, "lena", DoorRole.Client)));
+        Assert.True(File.Exists(Path.Combine(door.StudiesPath, id + ".protocol.pdf")));
+        Assert.True(File.Exists(Path.Combine(door.StudiesPath, id + ".signed.pdf")));
+        Assert.True(File.Exists(Path.Combine(door.StudiesPath, id + ".tape.pdf")));
+    }
+
+    private static string TextAfter((Stream Stream, string FileName)? opened)
+    {
+        Assert.NotNull(opened);
+        var text = System.Text.Encoding.ASCII.GetString(ReadAll(opened!.Value.Stream));
+        var cut = text.IndexOf('\n');
+        return cut < 0 ? text : text[(cut + 1)..];
+    }
+
     private static Opened Open()
     {
         var directory = Path.Combine(Path.GetTempPath(), "scanlink-studies-" + Guid.NewGuid().ToString("N"));
@@ -279,9 +328,22 @@ public class StudyStoreTests
 
         public StudyFault SaveProtocol(string id, byte[] pdf) => door.SaveProtocol(id, "yan", DoorRole.Doctor, pdf);
 
+        public StudyFault SaveTape(string id, byte[] pdf) => door.SaveTape(id, "yan", DoorRole.Doctor, pdf);
+
         public StudyFault SaveSigned(string id, byte[] pdf) => door.SaveSigned(id, "yan", DoorRole.Doctor, pdf);
 
         public StudyFault Release(string id) => door.ReleaseConclusion(id, "yan", DoorRole.Doctor);
+
+        public StudyFault ReleaseUnsigned(string id) => door.ReleaseUnsigned(id, "yan", DoorRole.Doctor);
+
+        public (Stream Stream, string FileName)? ReadProtocol(string id, string login, DoorRole role) =>
+            door.OpenProtocol(id, login, role);
+
+        public (Stream Stream, string FileName)? ReadSigned(string id, string login, DoorRole role) =>
+            door.OpenSigned(id, login, role);
+
+        public (Stream Stream, string FileName)? ReadTape(string id, string login, DoorRole role) =>
+            door.OpenTape(id, login, role);
 
         public (Stream Stream, string FileName)? ReadConclusion(string id, string login, DoorRole role) =>
             door.OpenConclusion(id, login, role);

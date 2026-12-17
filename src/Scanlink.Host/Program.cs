@@ -343,14 +343,31 @@ app.MapPost("/api/studies/{id}/protocol", async (string id, HttpContext http, Pr
 }).DisableAntiforgery();
 
 app.MapGet("/api/studies/{id}/protocol", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+    Paper(id, user, door.OpenProtocol));
+
+app.MapPost("/api/studies/{id}/tape", async (string id, HttpContext http, PracticeDoor door) =>
 {
-    if (RoleOf(user) != DoorRole.Doctor)
+    if (RoleOf(http.User) != DoorRole.Doctor)
         return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var opened = door.OpenProtocol(id, user.Identity!.Name!, DoorRole.Doctor);
-    if (opened is null)
-        return Results.NotFound();
-    return NamedDownload.Pdf(opened.Value.Stream, opened.Value.FileName);
-});
+    using var buffer = new MemoryStream();
+    var chunk = new byte[64 * 1024];
+    int read;
+    while ((read = await http.Request.Body.ReadAsync(chunk)) > 0)
+    {
+        if (buffer.Length + read > StudyStore.MaxBytes)
+            return AsStudyFault(StudyFault.Size);
+        buffer.Write(chunk, 0, read);
+    }
+
+    var fault = door.SaveTape(id, http.User.Identity!.Name!, DoorRole.Doctor, buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+}).DisableAntiforgery();
+
+app.MapGet("/api/studies/{id}/tape", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+    Paper(id, user, door.OpenTape));
+
+app.MapGet("/api/studies/{id}/signed", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+    Paper(id, user, door.OpenSigned));
 
 app.MapPost("/api/studies/{id}/signed", async (string id, HttpContext http, PracticeDoor door) =>
 {
@@ -592,6 +609,15 @@ static DoorRole? RoleOf(ClaimsPrincipal user)
     if (user.Identity?.IsAuthenticated != true)
         return null;
     return DoorAccounts.ParseRole(user.FindFirstValue(ClaimTypes.Role));
+}
+
+static IResult Paper(string id, ClaimsPrincipal user, Func<string, string, DoorRole, (Stream Stream, string FileName)?> open)
+{
+    var role = RoleOf(user);
+    if (role is not (DoorRole.Doctor or DoorRole.Client or DoorRole.Sender))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var opened = open(id, user.Identity!.Name!, role.Value);
+    return opened is null ? Results.NotFound() : NamedDownload.Pdf(opened.Value.Stream, opened.Value.FileName);
 }
 
 static IResult DoctorTemplate(ClaimsPrincipal user, PracticeDoor door, DoctorTemplateBody body, bool create)

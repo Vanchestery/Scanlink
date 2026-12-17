@@ -5,11 +5,16 @@ namespace Scanlink.Web;
 
 public static class ProtocolNames
 {
-    public static string File(string? surname, DateTime? exam)
+    public static string File(string? surname, DateTime? exam) => Named(surname, exam, "Протокол ЭЭГ.pdf");
+
+    public static string Tape(string? surname, DateTime? exam) => Named(surname, exam, "Лента ЭЭГ.pdf");
+
+    public static string Signed(string? surname, DateTime? exam) => Named(surname, exam, "Подписанный.pdf");
+
+    private static string Named(string? surname, DateTime? exam, string tail)
     {
         var family = Clean(surname);
         var date = exam?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        const string tail = "Протокол ЭЭГ.pdf";
         if (family.Length > 0 && date is not null)
             return $"{family}_{date}_{tail}";
         if (family.Length > 0)

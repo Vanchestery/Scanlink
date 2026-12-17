@@ -474,7 +474,7 @@
                     <label class="report-check"><input type="radio" name="print-side" checked="@printLandscape" @onchange="() => SetPrintSide(true)" /> Альбомная</label>
                     <label class="report-check"><input type="radio" name="print-side" checked="@(!printLandscape)" @onchange="() => SetPrintSide(false)" /> Книжная</label>
                     <p class="hint">@PrintNote</p>
-                    <p class="hint">PDF скачивается на этот компьютер и на сервер не уходит.</p>
+                    <p class="hint">@(string.IsNullOrEmpty(StudyId) ? "Файл открыт с диска: PDF остаётся на этом компьютере." : "PDF ленты пишется в запрос. С другого устройства его открывает «Лента PDF» в запросах.")</p>
                     @if (printError is not null)
                     {
                         <p class="error">@printError</p>
