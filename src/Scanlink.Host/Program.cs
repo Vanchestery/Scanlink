@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Components.WebAssembly.Server;
 using Microsoft.AspNetCore.Http.Features;
+using Scanlink.Edf;
 using Scanlink.Host;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -203,6 +204,33 @@ app.MapGet("/api/studies/{id}/file", (string id, ClaimsPrincipal user, PracticeD
     if (opened is null)
         return Results.NotFound();
     return Results.File(opened.Value.Stream, "application/octet-stream", opened.Value.FileName, enableRangeProcessing: true);
+});
+
+app.MapGet("/api/studies/{id}/preface", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    var opened = OpenTape(id, user, door);
+    if (opened.Result is not null)
+        return opened.Result;
+    using (opened.Stream)
+        return StudyTape.Preface(opened.Stream!);
+});
+
+app.MapGet("/api/studies/{id}/samples", (string id, double start, double seconds, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    var opened = OpenTape(id, user, door);
+    if (opened.Result is not null)
+        return opened.Result;
+    using (opened.Stream)
+        return StudyTape.Samples(opened.Stream!, start, seconds);
+});
+
+app.MapGet("/api/studies/{id}/marks", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    var opened = OpenTape(id, user, door);
+    if (opened.Result is not null)
+        return opened.Result;
+    using (opened.Stream)
+        return StudyTape.Marks(opened.Stream!);
 });
 
 app.MapPost("/api/studies/{id}/video", (string id, VideoBody body, ClaimsPrincipal user, PracticeDoor door) =>
@@ -537,6 +565,17 @@ static IResult? NotOperator(ClaimsPrincipal user)
     return RoleOf(user) == DoorRole.Operator
         ? null
         : Results.StatusCode(StatusCodes.Status403Forbidden);
+}
+
+static TapeOpen OpenTape(string id, ClaimsPrincipal user, PracticeDoor door)
+{
+    var role = RoleOf(user);
+    if (role is not DoorRole.Doctor and not DoorRole.Client and not DoorRole.Sender)
+        return new TapeOpen(Results.StatusCode(StatusCodes.Status403Forbidden), null);
+    var opened = door.OpenStudy(id, user.Identity!.Name!, role.Value);
+    return opened is null
+        ? new TapeOpen(Results.NotFound(), null)
+        : new TapeOpen(null, opened.Value.Stream);
 }
 
 static DoorRole? RoleOf(ClaimsPrincipal user)

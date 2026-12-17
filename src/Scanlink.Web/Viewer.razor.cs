@@ -110,6 +110,8 @@ public partial class Viewer : ComponentBase
     private string? watchedPaperId;
     private EdfRecording? recording;
     private IDisposable? held;
+    private bool windowed;
+    private SampleWindow? pane;
     private int cacheEpoch;
     private WaveChunk?[] chunks = [];
     private bool cachePumping;
@@ -504,39 +506,23 @@ public partial class Viewer : ComponentBase
         conclusionMessage = null;
         infoOpen = false;
         await InvokeAsync(StateHasChanged);
-        FillingFile? incoming = null;
-        DownloadHold? hold = null;
+        MemoryStream? preface = null;
         try
         {
-            var fileTask = Door.OpenStudyFile(id);
+            var prefaceTask = Door.StudyPreface(id);
             var listTask = Door.Studies();
-            incoming = await fileTask;
-            if (incoming is null)
+            var marksTask = Door.StudyMarks(id);
+            var bytes = await prefaceTask;
+            var list = await listTask;
+            if (generation != loadGeneration)
+                return;
+            if (bytes is null)
             {
-                await listTask;
-                if (generation != loadGeneration)
-                    return;
                 error = "Файл запроса не открылся.";
                 return;
             }
 
-            var headerTask = incoming.WaitAsync(Math.Min(incoming.Length, 256));
-            var list = await listTask;
             var card = list.FirstOrDefault(item => item.Id == id);
-            if (generation != loadGeneration)
-            {
-                incoming.Dispose();
-                try
-                {
-                    await headerTask;
-                }
-                catch (Exception)
-                {
-                }
-
-                return;
-            }
-
             conclusion = card?.Conclusion ?? "";
             studyClientName = card?.ClientName ?? "";
             studySenderName = card?.SenderName ?? "";
@@ -550,37 +536,40 @@ public partial class Viewer : ComponentBase
             studyListRubles = card?.ListRubles;
             studyAgreedRubles = card?.AgreedRubles;
             studyWaitMinutes = card?.WaitMinutes;
-            await headerTask;
-            if (generation != loadGeneration)
+            preface = new MemoryStream(bytes, writable: false);
+            var opened = EdfReader.Open(preface);
+            var owned = preface;
+            preface = null;
+            if (opened.Kind is EdfFileKind.EdfPlusD or EdfFileKind.BdfPlusD)
             {
-                incoming.Dispose();
-                return;
-            }
+                opened.Dispose();
+                owned.Dispose();
+                var file = await Door.OpenStudyFile(id);
+                if (file is null)
+                    throw new IOException("Файл запроса не открылся.");
+                await file.WaitAsync(file.HeaderNeed());
+                if (generation != loadGeneration)
+                {
+                    file.Dispose();
+                    return;
+                }
 
-            await incoming.WaitAsync(incoming.HeaderNeed());
-            if (generation != loadGeneration)
+                var view = file.OpenView();
+                var hold = new DownloadHold(file, view);
+                view.Position = 0;
+                Swap(EdfReader.Open(view), hold, card?.FileName ?? "запрос.edf");
+            }
+            else
             {
-                incoming.Dispose();
-                return;
+                Swap(opened, owned, card?.FileName ?? "запрос.edf", remoteWindow: true);
             }
-
-            var view = incoming.OpenView();
-            hold = new DownloadHold(incoming, view);
-            incoming = null;
-            view.Position = 0;
-            var opened = EdfReader.Open(view);
-            var owned = hold;
-            hold = null;
-            Swap(opened, owned, card?.FileName ?? "запрос.edf");
             studyVideoUrl = card?.VideoReady == true ? $"api/studies/{Uri.EscapeDataString(id)}/video" : null;
             await ApplyStudyVideo();
+            _ = ApplyMarksLater(marksTask, generation);
         }
         catch (Exception exception)
         {
-            hold?.Dispose();
-            incoming?.Dispose();
-            hold = null;
-            incoming = null;
+            preface?.Dispose();
             if (generation == loadGeneration)
                 error = exception.Message;
         }
@@ -1934,13 +1923,15 @@ public partial class Viewer : ComponentBase
         };
     }
 
-    private void Swap(EdfRecording opened, IDisposable buffer, string name)
+    private void Swap(EdfRecording opened, IDisposable buffer, string name, bool remoteWindow = false)
     {
         recording?.Dispose();
         held?.Dispose();
         recording = opened;
         held = buffer;
         fileName = name;
+        windowed = remoteWindow;
+        pane = null;
         InvalidateCache();
         viewStart = 0;
         stripOrigin = -1;
@@ -1980,7 +1971,13 @@ public partial class Viewer : ComponentBase
         shotIndex = 0;
         shotNote = null;
         _ = DropShotUrl();
-        if (buffer is DownloadHold download && !download.File.Complete)
+        if (remoteWindow)
+        {
+            probeMarks = [];
+            protocolProbes = [];
+            DropRhythm();
+        }
+        else if (buffer is DownloadHold download && !download.File.Complete)
         {
             probeMarks = [];
             protocolProbes = [];
@@ -1992,6 +1989,38 @@ public partial class Viewer : ComponentBase
             ReadProbeMarks();
             BeginRhythm();
         }
+    }
+
+    private async Task ApplyMarksLater(Task<StudyMark[]> marksTask, int generation)
+    {
+        StudyMark[] marks;
+        try
+        {
+            marks = await marksTask;
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (generation != loadGeneration || !windowed)
+            return;
+
+        probeMarks = marks
+            .Where(item => item.Duration is > 0 && !string.IsNullOrWhiteSpace(item.Text))
+            .OrderBy(item => item.Onset)
+            .Select(item => new ProbeSpan
+            {
+                Start = item.Onset,
+                Seconds = item.Duration!.Value,
+                Name = item.Text!.Trim(),
+            })
+            .ToArray();
+        protocolProbes = probeMarks
+            .Select(item => new ProtocolProbe(item.Name, item.Start, item.Seconds))
+            .ToArray();
+        BeginRhythm();
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task FinishIncoming(DownloadHold download, int generation)
@@ -2082,6 +2111,12 @@ public partial class Viewer : ComponentBase
 
     private async Task EnsureBytes(double start, double seconds)
     {
+        if (windowed)
+        {
+            await EnsurePane(Math.Max(0, start), Math.Max(0, seconds));
+            return;
+        }
+
         if (held is not DownloadHold download || recording is null)
             return;
 
@@ -2092,11 +2127,42 @@ public partial class Viewer : ComponentBase
 
     private bool BytesReady(double start, double seconds)
     {
+        if (windowed)
+            return pane is not null && pane.Covers(Math.Max(0, start), Math.Max(0, seconds));
+
         if (held is not DownloadHold download || recording is null)
             return true;
 
         var (from, to) = recording.ByteWindow(Math.Max(0, start), Math.Max(0, seconds));
         return download.File.Covers(from, to);
+    }
+
+    private async Task EnsurePane(double start, double seconds)
+    {
+        if (!windowed || recording is null || string.IsNullOrEmpty(StudyId))
+            return;
+
+        var pad = DisplayFilterEngine.RecommendedPadSeconds(new DisplayFilter(highPass, lowPass, notchHz));
+        var needFrom = Math.Max(0, start - pad);
+        var needTo = Math.Min(recording.RecordedSpanSeconds, start + seconds + pad);
+        if (pane is not null && pane.Covers(needFrom, Math.Max(0, needTo - needFrom)))
+            return;
+
+        var visible = Math.Max(VisibleSeconds, 1);
+        var full = recording.RecordedSpanSeconds;
+        var origin = Math.Min(Math.Max(0, viewStart - visible), Math.Max(0, start));
+        var end = Math.Max(Math.Min(full, viewStart + visible * 2), Math.Min(full, start + seconds));
+        var span = Math.Max(0.05, end - origin);
+        if (span > SampleWindow.MaxSeconds)
+        {
+            origin = Math.Max(0, start);
+            span = Math.Min(SampleWindow.MaxSeconds, Math.Max(0.05, full - origin));
+        }
+
+        var next = await Door.StudySamples(StudyId, origin, span);
+        if (next is null)
+            throw new IOException("Окно записи не открылось.");
+        pane = next;
     }
 
     private async Task ComputeChunk(int index, int epoch)
@@ -2185,7 +2251,7 @@ public partial class Viewer : ComponentBase
 
     private void KickPump()
     {
-        if (cachePumping || recording is null)
+        if (windowed || cachePumping || recording is null)
             return;
         cachePumping = true;
         _ = Pump();
@@ -2256,14 +2322,18 @@ public partial class Viewer : ComponentBase
         return false;
     }
 
+    private double[] Curve(int index, double start, double seconds)
+    {
+        if (windowed)
+            return pane?.Read(index, start, seconds) ?? [];
+        return recording!.ReadPhysical(index, start, seconds).Samples;
+    }
+
     private double[] ReadLead(TraceLead lead, DisplayFilter filter, double start, double seconds)
     {
-        var samples = recording!.ReadPhysical(lead.Grid1, start, seconds).Samples;
+        var samples = Curve(lead.Grid1, start, seconds);
         if (lead.Grid2 >= 0)
-        {
-            var other = recording.ReadPhysical(lead.Grid2, start, seconds).Samples;
-            Montage.Subtract(samples, other);
-        }
+            Montage.Subtract(samples, Curve(lead.Grid2, start, seconds));
 
         if (IsPoly(lead))
             PolyVoltage.ToMicrovolts(samples, VoltageFactor(lead));
@@ -2993,7 +3063,7 @@ public partial class Viewer : ComponentBase
             {
                 if (generation != rhythmGeneration)
                     return [];
-                var samples = source.ReadPhysical(channel.Index, probe.Start, probe.Seconds).Samples;
+                var samples = await ProbeSamples(source, channel.Index, probe.Start, probe.Seconds);
                 PolyVoltage.ToMicrovolts(samples, channel.Scale);
                 var powers = RhythmSpectrum.Measure(samples, channel.Rate);
                 if (powers is BandPowers measured)
@@ -3114,7 +3184,7 @@ public partial class Viewer : ComponentBase
         if (seconds < 2 || !BytesReady(viewStart, seconds))
             return null;
 
-        var samples = recording.ReadPhysical(lead.Grid1, viewStart, seconds).Samples;
+        var samples = Curve(lead.Grid1, viewStart, seconds);
         var bpm = PolyLead.IsEcg(lead.Label)
             ? PulseRate.FromEcg(samples, lead.SampleRateHz)
             : PulseRate.BeatsPerMinute(samples, lead.SampleRateHz);
@@ -3177,7 +3247,7 @@ public partial class Viewer : ComponentBase
         if (!BytesReady(start, seconds))
             return -1;
 
-        var samples = recording.ReadPhysical(lead.Grid1, start, seconds).Samples;
+        var samples = Curve(lead.Grid1, start, seconds);
         PolyVoltage.ToMicrovolts(samples, VoltageFactor(lead));
         if (PolyLead.RoundsForDisplay(lead.Label))
             DisplayFilterEngine.Apply(samples, lead.SampleRateHz, new DisplayFilter(null, PolyLead.PulseDisplayLowPassHz, null));
@@ -3309,6 +3379,45 @@ public partial class Viewer : ComponentBase
         redrawQueued = true;
     }
 
+    private async Task<double[]> ProbeSamples(EdfRecording source, int index, double start, double seconds)
+    {
+        if (!windowed || string.IsNullOrEmpty(StudyId))
+            return source.ReadPhysical(index, start, seconds).Samples;
+        if (pane is not null && pane.Covers(start, seconds))
+            return pane.Read(index, start, seconds);
+
+        var taken = await Door.StudySamples(StudyId, Math.Max(0, start), Math.Max(0.05, seconds));
+        return taken?.Read(index, start, seconds) ?? [];
+    }
+
+    private async Task<BandSample[]> AeegWindow(EdfRecording source, int index, double rate, int ticket)
+    {
+        var span = source.RecordedSpanSeconds;
+        var bins = new BandSample[AmplitudeIntegrated.BinCount(span)];
+        Array.Fill(bins, BandSample.Empty);
+        const double chunk = 120;
+        const double pad = 8;
+        for (var origin = 0.0; origin < span; origin += chunk)
+        {
+            if (ticket != aeegTicket || string.IsNullOrEmpty(StudyId))
+                return bins;
+
+            var keepEnd = Math.Min(span, origin + chunk);
+            var readStart = Math.Max(0, origin - pad);
+            var readEnd = Math.Min(span, keepEnd + pad);
+            var taken = await Door.StudySamples(StudyId, readStart, Math.Max(0.05, readEnd - readStart));
+            if (taken is null)
+                continue;
+            var samples = taken.Read(index, readStart, readEnd - readStart);
+            if (samples.Length < 8)
+                continue;
+            DisplayFilterEngine.Apply(samples, rate, new DisplayFilter(AmplitudeIntegrated.HighPassHz, AmplitudeIntegrated.LowPassHz, null));
+            AmplitudeIntegrated.WriteBins(samples, rate, readStart, bins, origin, keepEnd);
+        }
+
+        return bins;
+    }
+
     private async Task ComputeAeeg()
     {
         var ticket = ++aeegTicket;
@@ -3333,6 +3442,16 @@ public partial class Viewer : ComponentBase
                     continue;
                 if (PolyLead.IsNamed(signal.Label) || !AmplitudeIntegrated.BandFits(rate))
                     continue;
+
+                if (windowed)
+                {
+                    var windowBins = await AeegWindow(source, signal.Index, rate, ticket);
+                    if (ticket != aeegTicket || recording != source)
+                        return;
+                    list.Add(new AeegSeries(signal.Index, signal.Label.Trim(), windowBins));
+                    await LetPaint();
+                    continue;
+                }
 
                 var bins = AmplitudeIntegrated.MeasureChunks(
                     source.RecordedSpanSeconds,

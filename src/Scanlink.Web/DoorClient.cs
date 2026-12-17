@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components.WebAssembly.Http;
+using Scanlink.Edf;
 
 namespace Scanlink.Web;
 
@@ -237,6 +239,64 @@ public sealed class DoorClient(HttpClient http)
             return null;
         }
     }
+
+    public async Task<byte[]?> StudyPreface(string id)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/studies/" + Uri.EscapeDataString(id) + "/preface", null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return await response.Content.ReadAsByteArrayAsync();
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<SampleWindow?> StudySamples(string id, double start, double seconds)
+    {
+        var url = "api/studies/" + Uri.EscapeDataString(id)
+            + "/samples?start=" + start.ToString(CultureInfo.InvariantCulture)
+            + "&seconds=" + seconds.ToString(CultureInfo.InvariantCulture);
+        try
+        {
+            using var response = await Send(HttpMethod.Get, url, null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            return SampleWindow.Decode(bytes);
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<StudyMark[]> StudyMarks(string id)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/studies/" + Uri.EscapeDataString(id) + "/marks", null);
+            if (!response.IsSuccessStatusCode)
+                return [];
+            return await response.Content.ReadFromJsonAsync<StudyMark[]>(MarkJson) ?? [];
+        }
+        catch (HttpRequestException)
+        {
+            return [];
+        }
+    }
+
+    private static readonly JsonSerializerOptions MarkJson = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
 
     public async Task<FillingFile?> OpenStudyFile(string id)
     {
@@ -698,6 +758,8 @@ public sealed class DoorClient(HttpClient http)
 
     private sealed record DoorError(string? Error);
 }
+
+public sealed record StudyMark(double Onset, double? Duration, string? Text);
 
 public sealed record StudyCard(
     string Id,
