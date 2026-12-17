@@ -251,6 +251,43 @@ public class StudyStoreTests
         Assert.True(File.Exists(Path.Combine(door.StudiesPath, id + ".tape.pdf")));
     }
 
+    [Fact]
+    public void Papers_stay_as_uploaded_files_and_a_client_cannot_store_them()
+    {
+        using var door = Open();
+        door.Register("Лена", "lena", "password-client-9");
+        using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
+        var id = door.Submit("lena", "Лена", "night.edf", file, "").Card!.Id;
+        var protocol = "%PDF-1.4\nprotocol"u8.ToArray();
+        var tape = "%PDF-1.4\ntape"u8.ToArray();
+        var signed = "%PDF-1.4\nsigned-by-hand"u8.ToArray();
+
+        Assert.Equal(StudyFault.Missing, door.SaveProtocol(id, protocol, "lena", DoorRole.Client));
+        Assert.Equal(StudyFault.Missing, door.SaveTape(id, tape, "lena", DoorRole.Client));
+        Assert.Equal(StudyFault.Missing, door.SaveSigned(id, signed, "lena", DoorRole.Client));
+        Assert.Equal(StudyFault.Type, door.SaveProtocol(id, "not-a-pdf"u8.ToArray(), "yan", DoorRole.Doctor));
+        Assert.Equal(StudyFault.Type, door.SaveTape(id, "not-a-pdf"u8.ToArray(), "yan", DoorRole.Doctor));
+
+        Assert.Equal(StudyFault.None, door.SaveProtocol(id, protocol, "yan", DoorRole.Doctor));
+        Assert.Equal(StudyFault.None, door.SaveTape(id, tape, "yan", DoorRole.Doctor));
+        Assert.Equal(StudyFault.None, door.SaveSigned(id, signed, "yan", DoorRole.Doctor));
+
+        var storedProtocol = door.ReadProtocol(id, "yan", DoorRole.Doctor);
+        var storedTape = door.ReadTape(id, "yan", DoorRole.Doctor);
+        var storedSigned = door.ReadSigned(id, "yan", DoorRole.Doctor);
+        Assert.Equal("Лена_Протокол ЭЭГ.pdf", storedProtocol!.Value.FileName);
+        Assert.Equal("Лена_Лента ЭЭГ.pdf", storedTape!.Value.FileName);
+        Assert.Equal("Лена_Подписанный.pdf", storedSigned!.Value.FileName);
+        var signedBytes = ReadAll(storedSigned.Value.Stream);
+        storedProtocol.Value.Stream.Dispose();
+        storedTape.Value.Stream.Dispose();
+        storedSigned.Value.Stream.Dispose();
+        Assert.Equal(signed, signedBytes);
+        Assert.Equal(tape, File.ReadAllBytes(Path.Combine(door.StudiesPath, id + ".tape.pdf")));
+        Assert.Null(door.ReadTape(id, "lena", DoorRole.Client));
+        Assert.Null(door.ReadSigned(id, "lena", DoorRole.Client));
+    }
+
     private static string TextAfter((Stream Stream, string FileName)? opened)
     {
         Assert.NotNull(opened);
@@ -328,9 +365,18 @@ public class StudyStoreTests
 
         public StudyFault SaveProtocol(string id, byte[] pdf) => door.SaveProtocol(id, "yan", DoorRole.Doctor, pdf);
 
+        public StudyFault SaveProtocol(string id, byte[] pdf, string login, DoorRole role) =>
+            door.SaveProtocol(id, login, role, pdf);
+
         public StudyFault SaveTape(string id, byte[] pdf) => door.SaveTape(id, "yan", DoorRole.Doctor, pdf);
 
+        public StudyFault SaveTape(string id, byte[] pdf, string login, DoorRole role) =>
+            door.SaveTape(id, login, role, pdf);
+
         public StudyFault SaveSigned(string id, byte[] pdf) => door.SaveSigned(id, "yan", DoorRole.Doctor, pdf);
+
+        public StudyFault SaveSigned(string id, byte[] pdf, string login, DoorRole role) =>
+            door.SaveSigned(id, login, role, pdf);
 
         public StudyFault Release(string id) => door.ReleaseConclusion(id, "yan", DoorRole.Doctor);
 

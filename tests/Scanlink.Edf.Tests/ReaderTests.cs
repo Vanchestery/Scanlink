@@ -137,6 +137,47 @@ public class ReaderTests
     }
 
     [Fact]
+    public void Discontinuous_bdf_marks_the_gap_and_skips_its_bytes()
+    {
+        var fixture = new EdfFixture
+        {
+            Bdf = true,
+            Reserved = "BDF+D",
+            Records = 2,
+            Signals =
+            {
+                new EdfFixture.SignalSpec
+                {
+                    SamplesByRecord = [[5], [7]],
+                },
+                new EdfFixture.SignalSpec
+                {
+                    Label = "BDF Annotations",
+                    SamplesPerRecord = 16,
+                    RawByRecord = [Tal("+0\u0014\u0014"), Tal("+5\u0014resumed\u0014")],
+                },
+            },
+        };
+
+        using var recording = EdfReader.Open(new MemoryStream(fixture.Build()));
+
+        Assert.Equal(EdfFileKind.BdfPlusD, recording.Kind);
+        Assert.Equal(1, Assert.Single(recording.Breaks()));
+        var window = recording.ReadPhysical(0, 0, 6);
+        Assert.Equal(5, window.Samples[0]);
+        Assert.True(double.IsNaN(window.Samples[2]));
+        Assert.Equal(7, window.Samples[5]);
+
+        var hole = recording.ByteWindow(2, 1);
+        Assert.Equal(hole.From, hole.To);
+        var second = recording.ByteWindow(5, 1);
+        Assert.Equal(recording.AnnotationOrigin + recording.AnnotationStride, second.From);
+        Assert.True(second.To > second.From);
+        var (first, last) = recording.RecordsOverlapping(2, 1);
+        Assert.True(last < first);
+    }
+
+    [Fact]
     public void Bdf_sign_extends_24_bit_samples()
     {
         var fixture = new EdfFixture
