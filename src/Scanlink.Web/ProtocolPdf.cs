@@ -2,6 +2,8 @@ using System.Reflection;
 using PdfSharp.Drawing;
 using PdfSharp.Fonts;
 using PdfSharp.Pdf;
+using PdfSharp.Pdf.IO;
+using Scanlink.Signal;
 
 namespace Scanlink.Web;
 
@@ -19,10 +21,16 @@ public static class ProtocolPdf
     public static string Interval(ProtocolProbe probe) =>
         $"{Clock(probe.StartSeconds)}–{Clock(probe.StartSeconds + probe.Seconds)}";
 
-    public static byte[] Create(ReportDraft draft, string examLine, IReadOnlyList<ProtocolProbe>? probes = null)
+    public static byte[] Create(
+        ReportDraft draft,
+        string examLine,
+        IReadOnlyList<ProtocolProbe>? probes = null,
+        IReadOnlyList<ProbeRhythm>? rhythm = null,
+        IReadOnlyList<byte[]>? sheets = null)
     {
         UseFace();
         using var document = new PdfDocument();
+        var imports = new List<PdfDocument>();
         document.Info.Title = "Протокол ЭЭГ-обследования";
         var sheet = new Sheet(document);
         var title = Face(16);
@@ -45,10 +53,13 @@ public static class ProtocolPdf
         }
 
         WriteProbes(sheet, section, body, probes);
+        WriteRhythm(sheet, section, rhythm);
 
+        sheet.Keep(64);
         sheet.Line(section, draft.Catalog.Title, 20, XBrushes.Black);
         foreach (var group in draft.Catalog.Groups)
         {
+            sheet.Keep(36);
             sheet.Line(label, group.Title, 16, new XSolidBrush(XColor.FromArgb(0x3d, 0x4a, 0x5c)));
             foreach (var field in group.Fields)
             {
@@ -73,7 +84,26 @@ public static class ProtocolPdf
             sheet.Paragraph(body, Show(draft.DoctorName), 16, XBrushes.Black);
         }
 
-        return sheet.Finish();
+        try
+        {
+            if (sheets is not null)
+            {
+                foreach (var file in sheets)
+                {
+                    var imported = PdfReader.Open(new MemoryStream(file), PdfDocumentOpenMode.Import);
+                    imports.Add(imported);
+                    for (var i = 0; i < imported.PageCount; i++)
+                        document.AddPage(imported.Pages[i]);
+                }
+            }
+
+            return sheet.Finish();
+        }
+        finally
+        {
+            foreach (var imported in imports)
+                imported.Dispose();
+        }
     }
 
     private static void WriteProbes(Sheet sheet, XFont section, XFont body, IReadOnlyList<ProtocolProbe>? probes)
@@ -92,6 +122,129 @@ public static class ProtocolPdf
         sheet.Gap(6);
     }
 
+    private static void WriteRhythm(Sheet sheet, XFont section, IReadOnlyList<ProbeRhythm>? rhythm)
+    {
+        if (rhythm is null || rhythm.Count == 0)
+            return;
+
+        var cell = Face(7);
+        var head = Face(7.5);
+        var regions = new[] { RhythmRegion.Anterior, RhythmRegion.Central, RhythmRegion.Posterior };
+        var greek = new[] { "δ", "θ", "α", "β" };
+
+        var amplitude = new List<PdfCell[]>();
+        foreach (var row in rhythm)
+        {
+            var cells = new List<PdfCell> { new(row.Name, Left: true) };
+            foreach (var region in regions)
+            {
+                foreach (var value in row.Amplitude(region))
+                    cells.Add(new(RhythmTables.Microvolts(value)));
+            }
+
+            amplitude.Add(cells.ToArray());
+        }
+
+        sheet.Grid(
+            section,
+            RhythmTables.AmplitudeTitle,
+            head,
+            cell,
+            Columns(13, 0.22),
+            [
+                [
+                    new("Проба", Rows: 2, Left: true),
+                    new("Передние", 4),
+                    new("Центральные", 4),
+                    new("Задние", 4),
+                ],
+                greek.Concat(greek).Concat(greek).Select(letter => new PdfCell(letter)).ToArray(),
+            ],
+            amplitude);
+        sheet.Gap(8);
+
+        sheet.Grid(
+            section,
+            RhythmTables.AsymmetryTitle,
+            head,
+            cell,
+            Columns(5, 0.28),
+            [[
+                new("Проба", Left: true),
+                new("Дельта"),
+                new("Тета"),
+                new("Альфа"),
+                new("Бета"),
+            ]],
+            rhythm.Select(row => new PdfCell[]
+            {
+                new(row.Name, Left: true),
+                new(row.Asymmetry[0] ?? ""),
+                new(row.Asymmetry[1] ?? ""),
+                new(row.Asymmetry[2] ?? ""),
+                new(row.Asymmetry[3] ?? ""),
+            }).ToArray());
+        sheet.Gap(8);
+
+        SideTable(sheet, section, head, cell, rhythm, RhythmTables.SlowTitle, slow: true);
+        sheet.Gap(8);
+        SideTable(sheet, section, head, cell, rhythm, RhythmTables.AlphaTitle, slow: false);
+        sheet.Gap(6);
+    }
+
+    private static void SideTable(Sheet sheet, XFont section, XFont head, XFont cell, IReadOnlyList<ProbeRhythm> rhythm, string title, bool slow)
+    {
+        var regions = new[] { RhythmRegion.Anterior, RhythmRegion.Central, RhythmRegion.Posterior };
+        var body = new List<PdfCell[]>();
+        foreach (var row in rhythm)
+        {
+            var cells = new List<PdfCell> { new(row.Name, Left: true) };
+            foreach (var region in regions)
+            {
+                var pair = slow ? row.Slow(region) : row.Alpha(region);
+                cells.Add(new(pair[0] ?? ""));
+                cells.Add(new(pair[1] ?? ""));
+            }
+
+            body.Add(cells.ToArray());
+        }
+
+        sheet.Grid(
+            section,
+            title,
+            head,
+            cell,
+            Columns(7, 0.24),
+            [
+                [
+                    new("Проба", Rows: 2, Left: true),
+                    new("Передние", 2),
+                    new("Центральные", 2),
+                    new("Задние", 2),
+                ],
+                [new("S"), new("D"), new("S"), new("D"), new("S"), new("D")],
+            ],
+            body);
+    }
+
+    private static double[] Columns(int count, double probeShare)
+    {
+        var total = Right - Left;
+        var probe = Math.Round(total * probeShare, 2);
+        var rest = (total - probe) / (count - 1);
+        var widths = new double[count];
+        widths[0] = probe;
+        var used = probe;
+        for (var i = 1; i < count - 1; i++)
+        {
+            widths[i] = rest;
+            used += rest;
+        }
+
+        widths[^1] = total - used;
+        return widths;
+    }
+
     private static string Clock(double seconds)
     {
         var whole = Math.Max(0, (int)Math.Round(seconds));
@@ -107,13 +260,26 @@ public static class ProtocolPdf
 
     private static void Pair(Sheet sheet, XFont label, XFont body, string name, string value, string tone)
     {
-        sheet.Paragraph(label, name, 14, new XSolidBrush(XColor.FromArgb(0x66, 0x70, 0x85)));
-        sheet.Answer(body, value, tone, 16);
+        var color = tone switch
+        {
+            "ok" => XColor.FromArgb(0x1f, 0x8a, 0x4c),
+            "warn" => XColor.FromArgb(0xd9, 0x92, 0x0b),
+            "bad" => XColor.FromArgb(0xc2, 0x41, 0x41),
+            _ => XColor.FromArgb(0x98, 0xa2, 0xb3),
+        };
+        sheet.SplitRow(label, body, name, value, color);
     }
+
+    private readonly record struct PdfCell(string Text, int Span = 1, int Rows = 1, bool Left = false);
 
     private static string Show(string value) => string.IsNullOrWhiteSpace(value) ? "—" : value.Trim();
 
     private static XFont Face(double size) => new("PT Sans", size, XFontStyleEx.Regular);
+
+    // В PT Sans нет δ θ α β, поэтому эти четыре буквы берутся из Noto Sans.
+    private static XFont BandFace(double size) => new("Noto Sans", size, XFontStyleEx.Regular);
+
+    private static bool IsBandLetter(string text) => text is "δ" or "θ" or "α" or "β";
 
     public static void UseFace() => EnsureFont();
 
@@ -127,11 +293,14 @@ public static class ProtocolPdf
     private sealed class FaceResolver : IFontResolver
     {
         public FontResolverInfo? ResolveTypeface(string familyName, bool bold, bool italic) =>
-            new("PTSans");
+            new(familyName == "Noto Sans" ? "NotoSansGreek" : "PTSans");
 
         public byte[]? GetFont(string faceName)
         {
-            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Scanlink.Web.Fonts.PTSans-Regular.ttf")
+            var resource = faceName == "NotoSansGreek"
+                ? "Scanlink.Web.Fonts.NotoSans-Greek.ttf"
+                : "Scanlink.Web.Fonts.PTSans-Regular.ttf";
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)
                 ?? throw new InvalidOperationException("Шрифт протокола не найден.");
             var font = new byte[stream.Length];
             stream.ReadExactly(font);
@@ -153,6 +322,14 @@ public static class ProtocolPdf
 
         public void Gap(double height) => y += height;
 
+        public void Keep(double height)
+        {
+            if (y <= Top || y + height <= Bottom)
+                return;
+            graphics.Dispose();
+            graphics = Open();
+        }
+
         public void Line(XFont font, string text, double step, XBrush brush)
         {
             foreach (var line in Wrap(text, font, Right - Left))
@@ -166,28 +343,74 @@ public static class ProtocolPdf
         public void Paragraph(XFont font, string text, double step, XBrush brush) =>
             Line(font, text, step, brush);
 
-        public void Answer(XFont font, string text, string tone, double step)
+        public void SplitRow(XFont leftFont, XFont rightFont, string name, string value, XColor dot)
         {
-            var color = tone switch
+            var gap = 16.0;
+            var total = Right - Left;
+            var leftWidth = total / 2.2;
+            var rightWidth = total - leftWidth - gap;
+            var leftLines = Wrap(name, leftFont, leftWidth);
+            var rightLines = Wrap(value, rightFont, Math.Max(8, rightWidth - 14));
+            var leftStep = 14.0;
+            var rightStep = 16.0;
+            var height = Math.Max(leftLines.Count * leftStep, Math.Max(1, rightLines.Count) * rightStep);
+            if (y > Top && y + height > Bottom)
             {
-                "ok" => XColor.FromArgb(0x1f, 0x8a, 0x4c),
-                "warn" => XColor.FromArgb(0xd9, 0x92, 0x0b),
-                "bad" => XColor.FromArgb(0xc2, 0x41, 0x41),
-                _ => XColor.FromArgb(0x98, 0xa2, 0xb3),
-            };
-            var first = true;
-            foreach (var line in Wrap(text, font, Right - Left - 14))
+                graphics.Dispose();
+                graphics = Open();
+            }
+
+            var gray = new XSolidBrush(XColor.FromArgb(0x66, 0x70, 0x85));
+            var rightX = Left + leftWidth + gap;
+            var leftState = graphics.Save();
+            graphics.IntersectClip(new XRect(Left, y - 12, leftWidth, height + 14));
+            for (var i = 0; i < leftLines.Count; i++)
+                graphics.DrawString(leftLines[i], leftFont, gray, Left, y + i * leftStep);
+            graphics.Restore(leftState);
+
+            var rightState = graphics.Save();
+            graphics.IntersectClip(new XRect(rightX, y - 12, rightWidth, height + 14));
+            graphics.DrawEllipse(new XSolidBrush(dot), rightX, y - 8, 7, 7);
+            for (var i = 0; i < rightLines.Count; i++)
+                graphics.DrawString(rightLines[i], rightFont, XBrushes.Black, rightX + 14, y + i * rightStep);
+            graphics.Restore(rightState);
+
+            y += height + 2;
+        }
+
+        public void Grid(XFont section, string title, XFont headerFont, XFont bodyFont, double[] widths, PdfCell[][] header, IReadOnlyList<PdfCell[]> rows)
+        {
+            var titleLines = Wrap(title, section, Right - Left);
+            var titleHeight = titleLines.Count * 18;
+            var headerHeight = header.Length * HeaderRow;
+            var sample = rows.Count == 0 ? HeaderRow : RowHeight(rows[0], bodyFont, widths);
+            if (y > Top && y + titleHeight + headerHeight + sample > Bottom)
             {
-                Need(step);
-                if (first)
+                graphics.Dispose();
+                graphics = Open();
+            }
+
+            foreach (var line in titleLines)
+            {
+                graphics.DrawString(line, section, XBrushes.Black, Left, y);
+                y += 18;
+            }
+
+            DrawHeader(header, headerFont, widths);
+            foreach (var row in rows)
+            {
+                var height = RowHeight(row, bodyFont, widths);
+                if (y + height > Bottom)
                 {
-                    graphics.DrawEllipse(new XSolidBrush(color), Left, y - 8, 7, 7);
-                    first = false;
+                    graphics.Dispose();
+                    graphics = Open();
+                    DrawHeader(header, headerFont, widths);
                 }
 
-                graphics.DrawString(line, font, XBrushes.Black, Left + 14, y);
-                y += step;
+                Paint(row, bodyFont, height, header: false, new int[widths.Length], widths);
             }
+
+            y += 12;
         }
 
         public byte[] Finish()
@@ -206,6 +429,8 @@ public static class ProtocolPdf
             return XGraphics.FromPdfPage(page);
         }
 
+        private const double HeaderRow = 14;
+
         private void Need(double height)
         {
             if (y + height <= Bottom)
@@ -213,6 +438,93 @@ public static class ProtocolPdf
             graphics.Dispose();
             graphics = Open();
         }
+
+        private void DrawHeader(PdfCell[][] header, XFont font, double[] widths)
+        {
+            var pending = new int[widths.Length];
+            foreach (var row in header)
+                Paint(row, font, HeaderRow, header: true, pending, widths);
+        }
+
+        private double RowHeight(PdfCell[] cells, XFont font, double[] widths)
+        {
+            var lines = 1;
+            var column = 0;
+            foreach (var cell in cells)
+            {
+                var span = Math.Max(1, cell.Span);
+                var width = 0.0;
+                for (var i = 0; i < span && column + i < widths.Length; i++)
+                    width += widths[column + i];
+                lines = Math.Max(lines, Wrap(cell.Text, font, Math.Max(4, width - 6)).Count);
+                column += span;
+            }
+
+            return lines * LineHeight(font) + 4;
+        }
+
+        private void Paint(PdfCell[] cells, XFont font, double rowHeight, bool header, int[] pending, double[] widths)
+        {
+            var x = Left;
+            var column = 0;
+            var index = 0;
+            while (column < widths.Length)
+            {
+                if (pending[column] > 0)
+                {
+                    x += widths[column];
+                    pending[column]--;
+                    column++;
+                    continue;
+                }
+
+                var cell = index < cells.Length ? cells[index++] : new PdfCell("");
+                var span = Math.Max(1, cell.Span);
+                if (column + span > widths.Length)
+                    span = widths.Length - column;
+                var width = 0.0;
+                for (var i = 0; i < span; i++)
+                    width += widths[column + i];
+                var rows = Math.Max(1, cell.Rows);
+                DrawCell(x, y, width, rowHeight * rows, cell.Text, font, header, cell.Left);
+                for (var i = 0; i < span; i++)
+                    pending[column + i] = rows - 1;
+                x += width;
+                column += span;
+            }
+
+            y += rowHeight;
+        }
+
+        private void DrawCell(double x, double top, double width, double height, string text, XFont font, bool header, bool left)
+        {
+            var rect = new XRect(x, top, width, height);
+            if (header)
+                graphics.DrawRectangle(new XSolidBrush(XColor.FromArgb(0xf7, 0xf4, 0xea)), rect);
+            graphics.DrawRectangle(new XPen(XColor.FromArgb(0xc8, 0xc2, 0xb4), 0.5), rect);
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            var pad = 3.0;
+            var drawFont = IsBandLetter(text) ? BandFace(font.Size) : font;
+            var lines = Wrap(text, drawFont, Math.Max(4, width - pad * 2));
+            var step = LineHeight(drawFont);
+            var block = lines.Count * step;
+            var baseline = top + Math.Max(pad, (height - block) / 2) + drawFont.Size * 0.78;
+            var state = graphics.Save();
+            graphics.IntersectClip(new XRect(x + 0.8, top + 0.8, Math.Max(1, width - 1.6), Math.Max(1, height - 1.6)));
+            foreach (var line in lines)
+            {
+                var measured = graphics.MeasureString(line, drawFont).Width;
+                var textX = left ? x + pad : x + Math.Max(pad, (width - measured) / 2);
+                graphics.DrawString(line, drawFont, XBrushes.Black, textX, baseline);
+                baseline += step;
+            }
+
+            graphics.Restore(state);
+        }
+
+        private static double LineHeight(XFont font) => Math.Max(font.Size + 1.5, 9);
 
         private List<string> Wrap(string text, XFont font, double width)
         {

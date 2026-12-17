@@ -1,25 +1,12 @@
 @inject DoorClient Door
 @inject IJSRuntime Js
 
+@if (Section != "tape")
+{
 <div class="pane">
     @if (Section == "invites")
     {
         <h1>Приглашения</h1>
-        <section class="invite-block">
-            <h2>Врач на расшифровку</h2>
-            <p>Ссылка пускает одного врача: он задаёт свой логин и пароль, открывает ленту и не может приглашать сам.</p>
-            <p>Ссылка повторяет адрес этой страницы. Коллеге она подойдёт, если кабинет открыт по тому же адресу, что и у него.</p>
-            <button class="button" type="button" @onclick="Create" disabled="@busy">Создать ссылку</button>
-            @if (link is not null)
-            {
-                <label>
-                    Ссылка
-                    <textarea readonly rows="3">@link</textarea>
-                </label>
-                <button class="button ghost" type="button" @onclick="CopyReader">@(copied == "reader" ? "Скопировано" : "Скопировать")</button>
-                <p>Действует 7 дней и один раз.</p>
-            }
-        </section>
         <section class="invite-block">
             <h2>Кто присылает исследования</h2>
             <p>Ссылка для клиники или для одного врача. Человек напишет, как подписывать исследования, задаст логин и пароль.</p>
@@ -113,12 +100,58 @@
         {
             var shown = studies.Where(Shown).ToArray();
             <div class="request-filters">
-                <button type="button" class="@(requestFilter == "all" ? "on" : null)" @onclick='() => requestFilter = "all"'>Все</button>
-                <button type="button" class="@(requestFilter == "private" ? "on" : null)" @onclick='() => requestFilter = "private"'>Частные</button>
-                <button type="button" class="@(requestFilter == "org" ? "on" : null)" @onclick='() => requestFilter = "org"'>Организации</button>
-                <button type="button" class="@(requestFilter == "wait" ? "on" : null)" @onclick='() => requestFilter = "wait"'>Ждут ответа</button>
-                <button type="button" class="@(requestFilter == "quiet" ? "on" : null)" @onclick='() => requestFilter = "quiet"'>Не требуют ответа</button>
-                <button type="button" class="@(requestFilter == "price" ? "on" : null)" @onclick='() => requestFilter = "price"'>Вне прайса</button>
+                <div class="filter-line">
+                    <span class="filter-name">Кто</span>
+                    <button type="button" class="@(requestWho == "all" ? "on" : null)" @onclick='() => requestWho = "all"'>Все</button>
+                    <button type="button" class="@(requestWho == "private" ? "on" : null)" @onclick='() => requestWho = "private"'>Частные</button>
+                    <button type="button" class="@(requestWho == "org" ? "on" : null)" @onclick='() => requestWho = "org"'>Организации</button>
+                </div>
+                <div class="filter-line">
+                    <span class="filter-name">Очередь</span>
+                    <button type="button" class="@(requestQueue == "work" ? "on" : null)" @onclick='() => requestQueue = "work"'>В работе</button>
+                    <button type="button" class="@(requestQueue == "wait" ? "on" : null)" @onclick='() => requestQueue = "wait"'>
+                        Ждут ответа
+                        @if (QueueCount("wait") > 0)
+                        {
+                            <span class="tally">@QueueCount("wait")</span>
+                        }
+                    </button>
+                    <button type="button" class="@(requestQueue == "price" ? "on" : null)" @onclick='() => requestQueue = "price"'>
+                        Вне прайса
+                        @if (QueueCount("price") > 0)
+                        {
+                            <span class="tally">@QueueCount("price")</span>
+                        }
+                    </button>
+                    <button type="button" class="@(requestQueue == "protocol" ? "on" : null)" @onclick='() => requestQueue = "protocol"'>
+                        Без протокола
+                        @if (QueueCount("protocol") > 0)
+                        {
+                            <span class="tally">@QueueCount("protocol")</span>
+                        }
+                    </button>
+                    <button type="button" class="@(requestQueue == "signed" ? "on" : null)" @onclick='() => requestQueue = "signed"'>
+                        Нет подписанного
+                        @if (QueueCount("signed") > 0)
+                        {
+                            <span class="tally">@QueueCount("signed")</span>
+                        }
+                    </button>
+                    <button type="button" class="@(requestQueue == "send" ? "on" : null)" @onclick='() => requestQueue = "send"'>
+                        Требует отправки
+                        @if (QueueCount("send") > 0)
+                        {
+                            <span class="tally">@QueueCount("send")</span>
+                        }
+                    </button>
+                    <button type="button" class="@(requestQueue == "done" ? "on" : null)" @onclick='() => requestQueue = "done"'>
+                        Завершённые
+                        @if (QueueCount("done") > 0)
+                        {
+                            <span class="tally">@QueueCount("done")</span>
+                        }
+                    </button>
+                </div>
             </div>
             @if (shown.Length == 0)
             {
@@ -153,7 +186,22 @@
                                 <button class="button ghost @(price.Open ? "on" : null)" type="button" @onclick="() => OpenPrice(item)">Назначить цену</button>
                             }
                             <button class="button" type="button" @onclick="() => OnView.InvokeAsync(item.Id)">Просмотр</button>
+                            @if (item.ProtocolReady)
+                            {
+                                <a class="button ghost" href="@($"api/studies/{item.Id}/protocol")">Протокол</a>
+                                <label class="button ghost file">
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M11.1 1.6a1.4 1.4 0 0 1 2 2L6.2 10.5l-2.5.6.6-2.5 6.8-6.9zM2.2 13h11.6v1.2H2.2z" /></svg>
+                                    Подписанный
+                                    <InputFile OnChange="args => UploadSigned(item, args)" accept=".pdf,application/pdf" />
+                                </label>
+                                <button class="button ghost" type="button" @onclick="() => SendToClient(item)" disabled="@(!item.NeedsRelease || releasing == item.Id)">Клиенту</button>
+                                <button class="button ghost" type="button" @onclick="() => SendUnsigned(item)" disabled="@(item.Delivered || releasing == item.Id)">Отправить не подписанный</button>
+                            }
                         </div>
+                        @if (actionNotes.TryGetValue(item.Id, out var actionNote) && actionNote is not null)
+                        {
+                            <p class="error">@actionNote</p>
+                        }
                         @if (person && string.IsNullOrEmpty(item.Reply) && draft.Open)
                         {
                             <div class="reply-form">
@@ -199,6 +247,49 @@
         }
     }
 </div>
+}
+
+@{
+    var pending = PendingReplies();
+    var at = pending.Length == 0 ? 0 : Math.Clamp(replyAt, 0, pending.Length - 1);
+}
+@if (pending.Length > 0)
+{
+    var item = pending[at];
+    var draft = DraftOf(item.Id);
+    <aside class="reply-form corner-card no-print">
+        <div class="corner-head">
+            <strong>@item.ClientName</strong>
+            @if (pending.Length > 1)
+            {
+                <span class="report-step">@(at + 1) / @pending.Length</span>
+            }
+            <button type="button" class="report-x" aria-label="Закрыть" @onclick="() => HideReply(item.Id)">×</button>
+        </div>
+        <span class="reply-label">Срок</span>
+        <div class="choice">
+            <button type="button" class="@(draft.Wait == 30 ? "on" : null)" @onclick="() => Pick(item.Id, 30)">30 минут</button>
+            <button type="button" class="@(draft.Wait == 60 ? "on" : null)" @onclick="() => Pick(item.Id, 60)">1 час</button>
+            <button type="button" class="@(draft.Wait == 120 ? "on" : null)" @onclick="() => Pick(item.Id, 120)">2 часа</button>
+            <button type="button" class="@(draft.Wait == 180 ? "on" : null)" @onclick="() => Pick(item.Id, 180)">3 часа</button>
+            <button type="button" class="@(draft.Other ? "on" : null)" @onclick="() => PickOther(item.Id)">Другое</button>
+        </div>
+        @if (draft.Other)
+        {
+            <label>Часы<input type="number" min="1" max="48" @bind="draft.Hours" /></label>
+        }
+        <label>Стоимость, ₽<input type="number" min="1" @bind="draft.Money" /></label>
+        @if (item.ListRubles is int suggested)
+        {
+            <p class="hint">По прайсу @suggested ₽. Сумму можно изменить.</p>
+        }
+        <button class="button" type="button" @onclick="() => Accept(item)" disabled="@draft.Busy">Подтвердить</button>
+        @if (draft.Message is not null)
+        {
+            <p class="error">@draft.Message</p>
+        }
+    </aside>
+}
 
 @code {
     [Parameter]
@@ -210,6 +301,9 @@
     [Parameter]
     public EventCallback<string> OnView { get; set; }
 
+    [Parameter]
+    public EventCallback<int> OnWaiting { get; set; }
+
     private IReadOnlyList<StudyCard>? studies = [];
     private List<OrgForm> orgs = [];
     private readonly Dictionary<string, Draft> drafts = [];
@@ -219,9 +313,14 @@
     private string? message;
     private bool busy;
     private string? copied;
-    private string requestFilter = "all";
+    private string requestWho = "all";
+    private string requestQueue = "work";
+    private string? releasing;
+    private readonly Dictionary<string, string?> actionNotes = [];
     private int seenList;
     private string? seenSection;
+    private int replyAt;
+    private readonly HashSet<string> replyHidden = [];
 
     protected override async Task OnParametersSetAsync()
     {
@@ -234,7 +333,101 @@
         if (Section == "orgs")
             await LoadOrgs();
         else
-            studies = await Door.Studies();
+            await LoadStudies();
+    }
+
+    private async Task LoadStudies()
+    {
+        studies = await Door.Studies();
+        if (studies is not null)
+        {
+            foreach (var item in studies.Where(Waiting))
+            {
+                var draft = DraftOf(item.Id);
+                if (draft.Money is null)
+                    draft.Money = item.ListRubles;
+            }
+        }
+
+        await OnWaiting.InvokeAsync(studies?.Count(Waiting) ?? 0);
+    }
+
+    private StudyCard[] PendingReplies() =>
+        studies?.Where(item => Waiting(item) && !replyHidden.Contains(item.Id)).ToArray() ?? [];
+
+    private void HideReply(string id)
+    {
+        replyHidden.Add(id);
+        if (replyAt >= PendingReplies().Length)
+            replyAt = 0;
+    }
+
+    private static bool Waiting(StudyCard item) =>
+        string.IsNullOrEmpty(item.SenderName) && string.IsNullOrEmpty(item.Reply);
+
+    private int QueueCount(string queue) =>
+        studies?.Count(item => Shown(item, requestWho, queue)) ?? 0;
+
+    private async Task UploadSigned(StudyCard item, InputFileChangeEventArgs args)
+    {
+        actionNotes[item.Id] = null;
+        var file = args.File;
+        if (file.Size == 0 || file.Size > StudyFile.MaxBytes)
+        {
+            actionNotes[item.Id] = "Нужен PDF не больше 256 МБ.";
+            return;
+        }
+
+        await using var stream = file.OpenReadStream(StudyFile.MaxBytes);
+        var fault = await Door.SaveSigned(item.Id, stream);
+        actionNotes[item.Id] = fault switch
+        {
+            null => null,
+            "type" => "Нужен файл PDF.",
+            "size" => "Файл больше 256 МБ.",
+            "offline" => "Нет связи с дверью.",
+            _ => "Подписанный файл не сохранился.",
+        };
+        if (fault is null)
+            await LoadStudies();
+    }
+
+    private async Task SendToClient(StudyCard item)
+    {
+        if (!item.NeedsRelease || releasing is not null)
+            return;
+        releasing = item.Id;
+        actionNotes[item.Id] = null;
+        var fault = await Door.ReleaseConclusion(item.Id);
+        releasing = null;
+        actionNotes[item.Id] = fault switch
+        {
+            null => null,
+            "offline" => "Нет связи с дверью.",
+            "price" => "Сначала запишите цену в запросах: длина вне прайса.",
+            _ => "Заключение не отправилось.",
+        };
+        if (fault is null)
+            await LoadStudies();
+    }
+
+    private async Task SendUnsigned(StudyCard item)
+    {
+        if (item.Delivered || releasing is not null)
+            return;
+        releasing = item.Id;
+        actionNotes[item.Id] = null;
+        var fault = await Door.ReleaseUnsigned(item.Id);
+        releasing = null;
+        actionNotes[item.Id] = fault switch
+        {
+            null => null,
+            "offline" => "Нет связи с дверью.",
+            "price" => "Сначала запишите цену в запросах: длина вне прайса.",
+            _ => "Протокол не отправился.",
+        };
+        if (fault is null)
+            await LoadStudies();
     }
 
     private async Task LoadOrgs()
@@ -327,7 +520,7 @@
         draft.Busy = false;
         if (fault is null)
         {
-            studies = await Door.Studies();
+            await LoadStudies();
             return;
         }
 
@@ -357,7 +550,7 @@
         if (fault is null)
         {
             draft.Message = "Цена записана.";
-            studies = await Door.Studies();
+            await LoadStudies();
             return;
         }
 
@@ -455,23 +648,28 @@
         }
     }
 
-    private static bool Shown(StudyCard item, string filter)
+    private static bool Shown(StudyCard item, string who, string queue)
     {
         var person = string.IsNullOrEmpty(item.SenderName);
-        var answered = !string.IsNullOrEmpty(item.Reply);
-        var outside = item.ListRubles is null && item.AgreedRubles is null && !answered && item.Conclusion is null;
-        return filter switch
+        if (who == "private" && !person)
+            return false;
+        if (who == "org" && person)
+            return false;
+        var done = item.Delivered && !item.NeedsRelease;
+        var outside = item.ListRubles is null && item.AgreedRubles is null && string.IsNullOrEmpty(item.Reply) && item.Conclusion is null;
+        return queue switch
         {
-            "private" => person,
-            "org" => !person,
-            "wait" => person && !answered,
-            "quiet" => !person || answered,
+            "wait" => Waiting(item),
             "price" => outside,
-            _ => true,
+            "protocol" => !item.ProtocolReady,
+            "signed" => item.ProtocolReady && !item.SignedReady && !item.Delivered,
+            "send" => item.NeedsRelease,
+            "done" => done,
+            _ => !done,
         };
     }
 
-    private bool Shown(StudyCard item) => Shown(item, requestFilter);
+    private bool Shown(StudyCard item) => Shown(item, requestWho, requestQueue);
 
     private sealed class Draft
     {

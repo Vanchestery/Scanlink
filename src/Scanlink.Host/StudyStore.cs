@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Scanlink.Web;
 
 namespace Scanlink.Host;
 
@@ -46,7 +47,13 @@ public sealed record StudyCard(
     int? AgeMonths = null,
     string Diagnosis = "",
     string VideoName = "",
-    bool VideoReady = false);
+    bool VideoReady = false,
+    bool ProtocolReady = false,
+    bool SignedReady = false,
+    bool Delivered = false,
+    bool NeedsRelease = false,
+    bool AnswerFresh = false,
+    bool Unsigned = false);
 
 public sealed record StudyFacts(
     string Id,
@@ -80,6 +87,8 @@ public sealed class StudyStore
     public const long MaxBytes = 256L * 1024 * 1024;
     public const long MaxVideoBytes = 16L * 1024 * 1024 * 1024;
     public const int VideoChunkBytes = 8 * 1024 * 1024;
+    public const int MaxShots = 500;
+    public const int MaxShotBytes = 32 * 1024 * 1024;
 
     private static readonly string[] VideoExtensions = [".mp4", ".webm", ".mov"];
 
@@ -105,7 +114,9 @@ public sealed class StudyStore
     {
         Directory.CreateDirectory(directory);
         var index = Path.Combine(directory, "studies.json");
-        return new StudyStore(directory, Load(index));
+        var store = new StudyStore(directory, Load(index));
+        store.ChargeMarked();
+        return store;
     }
 
     public StudyResult Add(
@@ -276,6 +287,272 @@ public sealed class StudyStore
         return (File.OpenRead(full), item.FileName);
     }
 
+    public IReadOnlyList<string>? Shots(string id, string login, DoorRole role)
+    {
+        if (role != DoorRole.Doctor)
+            return null;
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null)
+                return null;
+            item.Shots ??= [];
+            return item.Shots.ToArray();
+        }
+    }
+
+    public (StudyFault Fault, string ShotId) AddShot(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf)
+    {
+        if (role != DoorRole.Doctor)
+            return (StudyFault.Missing, "");
+        if (pdf.Length == 0 || !LooksLikePdf(pdf))
+            return (StudyFault.Type, "");
+        if (pdf.Length > MaxShotBytes)
+            return (StudyFault.Size, "");
+
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null)
+                return (StudyFault.Missing, "");
+            item.Shots ??= [];
+            if (item.Shots.Count >= MaxShots)
+                return (StudyFault.Size, "");
+
+            var shotId = Guid.NewGuid().ToString("N");
+            var folder = Path.Combine(directory, item.Id + ".shots");
+            Directory.CreateDirectory(folder);
+            File.WriteAllBytes(Path.Combine(folder, shotId + ".pdf"), pdf);
+            item.Shots.Add(shotId);
+            Save();
+            return (StudyFault.None, shotId);
+        }
+    }
+
+    public (Stream Stream, string ShotId)? OpenShot(string id, string shotId, string login, DoorRole role)
+    {
+        if (role != DoorRole.Doctor || !IdOk(shotId))
+            return null;
+
+        string full;
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item?.Shots is null || !item.Shots.Contains(shotId, StringComparer.Ordinal))
+                return null;
+            full = Path.Combine(directory, item.Id + ".shots", shotId + ".pdf");
+        }
+
+        if (!File.Exists(full))
+            return null;
+        return (File.OpenRead(full), shotId);
+    }
+
+    public StudyFault SaveProtocol(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf)
+    {
+        if (role != DoorRole.Doctor)
+            return StudyFault.Missing;
+        if (pdf.Length == 0 || !LooksLikePdf(pdf))
+            return StudyFault.Type;
+        if (pdf.Length > MaxBytes)
+            return StudyFault.Size;
+
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null)
+                return StudyFault.Missing;
+            File.WriteAllBytes(ProtocolPath(item.Id), pdf);
+            item.ProtocolReady = true;
+            Save();
+            return StudyFault.None;
+        }
+    }
+
+    public (Stream Stream, string FileName)? OpenProtocol(string id, string login, DoorRole role)
+    {
+        if (role != DoorRole.Doctor)
+            return null;
+
+        string full;
+        string clientName;
+        string stored;
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null || !item.ProtocolReady)
+                return null;
+            full = ProtocolPath(item.Id);
+            clientName = item.ClientName;
+            stored = item.Stored;
+        }
+
+        if (!File.Exists(full))
+            return null;
+        return (File.OpenRead(full), PaperName(clientName, stored));
+    }
+
+    public StudyFault SaveSigned(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf)
+    {
+        if (role != DoorRole.Doctor)
+            return StudyFault.Missing;
+        if (pdf.Length == 0 || !LooksLikePdf(pdf))
+            return StudyFault.Type;
+        if (pdf.Length > MaxBytes)
+            return StudyFault.Size;
+
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null || !item.ProtocolReady)
+                return StudyFault.Missing;
+            File.WriteAllBytes(SignedPath(item.Id), pdf);
+            item.SignedReady = true;
+            item.SignedAt = DateTimeOffset.UtcNow;
+            Save();
+            return StudyFault.None;
+        }
+    }
+
+    public StudyFault ReleaseConclusion(string id, string login, DoorRole role, int? charge = null)
+    {
+        if (role != DoorRole.Doctor)
+            return StudyFault.Missing;
+
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null || !item.SignedReady)
+                return StudyFault.Missing;
+            var signed = SignedPath(item.Id);
+            if (!File.Exists(signed))
+                return StudyFault.Missing;
+            File.Copy(signed, ReleasedPath(item.Id), overwrite: true);
+            item.DeliveredAt = DateTimeOffset.UtcNow;
+            item.Unsigned = false;
+            item.AnswerSeen = false;
+            if (charge is int rubles && item.ChargedRubles is null)
+                item.ChargedRubles = rubles;
+            Save();
+            return StudyFault.None;
+        }
+    }
+
+    public StudyFault ReleaseUnsigned(string id, string login, DoorRole role, int? charge = null)
+    {
+        if (role != DoorRole.Doctor)
+            return StudyFault.Missing;
+
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item is null || !item.ProtocolReady)
+                return StudyFault.Missing;
+            var protocol = ProtocolPath(item.Id);
+            if (!File.Exists(protocol))
+                return StudyFault.Missing;
+            File.Copy(protocol, ReleasedPath(item.Id), overwrite: true);
+            item.DeliveredAt = DateTimeOffset.UtcNow;
+            item.Unsigned = true;
+            item.AnswerSeen = false;
+            if (charge is int rubles && item.ChargedRubles is null)
+                item.ChargedRubles = rubles;
+            Save();
+            return StudyFault.None;
+        }
+    }
+
+    public (Stream Stream, string FileName)? OpenConclusion(string id, string login, DoorRole role)
+    {
+        if (role is not (DoorRole.Client or DoorRole.Sender) || !IdOk(id))
+            return null;
+
+        string full;
+        string clientName;
+        string stored;
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item?.DeliveredAt is null)
+                return null;
+            full = ReleasedPath(item.Id);
+            if (!File.Exists(full))
+                return null;
+            clientName = item.ClientName;
+            stored = item.Stored;
+            if (!item.AnswerSeen)
+            {
+                item.AnswerSeen = true;
+                Save();
+            }
+        }
+
+        return (File.OpenRead(full), PaperName(clientName, stored));
+    }
+
+    private void ChargeMarked()
+    {
+        var changed = false;
+        foreach (var item in state.Items)
+        {
+            if (item.DeliveredAt is null || item.ChargedRubles is not null || item.AgreedRubles is null)
+                continue;
+            if (item.SenderName.Length == 0)
+                continue;
+            item.ChargedRubles = item.AgreedRubles;
+            changed = true;
+        }
+
+        if (changed)
+            Save();
+    }
+
+    private string PaperName(string clientName, string stored) =>
+        ProtocolNames.File(PatientPassport.Split(clientName).Surname, ExamStart(stored));
+
+    private DateTime? ExamStart(string stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored) || stored != Path.GetFileName(stored))
+            return null;
+        var full = Path.Combine(directory, stored);
+        if (!File.Exists(full))
+            return null;
+        try
+        {
+            using var recording = Scanlink.Edf.EdfReader.Open(full);
+            return recording.Start;
+        }
+        catch (Exception ex) when (ex is Scanlink.Edf.EdfFormatException or IOException or ArgumentException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private string ProtocolPath(string id) => Path.Combine(directory, id + ".protocol.pdf");
+
+    private string SignedPath(string id) => Path.Combine(directory, id + ".signed.pdf");
+
+    private string ReleasedPath(string id) => Path.Combine(directory, id + ".released.pdf");
+
+    public StudyFault RemoveShot(string id, string shotId, string login, DoorRole role)
+    {
+        if (role != DoorRole.Doctor || !IdOk(shotId))
+            return StudyFault.Missing;
+
+        string? full;
+        lock (gate)
+        {
+            var item = Owned(id, login, role);
+            if (item?.Shots is null || !item.Shots.Remove(shotId))
+                return StudyFault.Missing;
+            full = Path.Combine(directory, item.Id + ".shots", shotId + ".pdf");
+            Save();
+        }
+
+        TryDelete(full);
+        return StudyFault.None;
+    }
+
     public StudyFault StartVideo(string id, string login, DoorRole role, string fileName, long total)
     {
         var safeName = Path.GetFileName(fileName.Trim());
@@ -373,6 +650,33 @@ public sealed class StudyStore
             _ => "video/mp4",
         };
         return (File.OpenRead(full), type);
+    }
+
+    public void RememberTelegram(string id, long message)
+    {
+        lock (gate)
+        {
+            var item = IdOk(id) ? Find(id) : null;
+            if (item is null || item.TelegramMessages.Contains(message))
+                return;
+            item.TelegramMessages.Add(message);
+            Save();
+        }
+    }
+
+    /// <summary>Отдаёт сообщения запроса в Телеграме и забывает их, чтобы убрать их из чата один раз.</summary>
+    public IReadOnlyList<long> TakeTelegram(string id)
+    {
+        lock (gate)
+        {
+            var item = IdOk(id) ? Find(id) : null;
+            if (item is null || item.TelegramMessages.Count == 0)
+                return [];
+            var taken = item.TelegramMessages.ToArray();
+            item.TelegramMessages.Clear();
+            Save();
+            return taken;
+        }
     }
 
     private Item? Owned(string id, string login, DoorRole role)
@@ -508,7 +812,17 @@ public sealed class StudyStore
             if (item is null)
                 return StudyFault.Missing;
             if (item.Conclusion is not null)
-                return StudyFault.Closed;
+            {
+                // Повторная запись меняет текст. Списание и время первой отправки остаются.
+                if (!string.Equals(item.Conclusion, clean, StringComparison.Ordinal))
+                {
+                    item.Conclusion = clean;
+                    Save();
+                }
+
+                return StudyFault.None;
+            }
+
             item.Conclusion = clean;
             item.ConcludedAt = now;
             if (charge is int rubles)
@@ -603,7 +917,13 @@ public sealed class StudyStore
             item.AgeMonths,
             item.Diagnosis,
             item.VideoName,
-            item.VideoReady);
+            item.VideoReady,
+            item.ProtocolReady,
+            item.SignedReady,
+            item.DeliveredAt is not null,
+            item.SignedReady && (item.DeliveredAt is null || item.SignedAt > item.DeliveredAt),
+            item.DeliveredAt is not null && !item.AnswerSeen,
+            item.Unsigned && item.DeliveredAt is not null);
     }
 
     private static StudyFacts ToFacts(Item item) => new(
@@ -618,6 +938,14 @@ public sealed class StudyStore
         item.WaitMinutes,
         item.ChargedRubles,
         item.Conclusion is not null);
+
+    private static bool LooksLikePdf(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 5
+        && bytes[0] == (byte)'%'
+        && bytes[1] == (byte)'P'
+        && bytes[2] == (byte)'D'
+        && bytes[3] == (byte)'F'
+        && bytes[4] == (byte)'-';
 
     private static bool IdOk(string id) =>
         id.Length == 32 && id.All(static letter => letter is >= '0' and <= '9' or >= 'a' and <= 'f');
@@ -667,5 +995,13 @@ public sealed class StudyStore
         public string VideoStored { get; set; } = "";
         public long VideoTotal { get; set; }
         public bool VideoReady { get; set; }
+        public List<long> TelegramMessages { get; set; } = [];
+        public List<string> Shots { get; set; } = [];
+        public bool ProtocolReady { get; set; }
+        public bool SignedReady { get; set; }
+        public DateTimeOffset? SignedAt { get; set; }
+        public DateTimeOffset? DeliveredAt { get; set; }
+        public bool Unsigned { get; set; }
+        public bool AnswerSeen { get; set; }
     }
 }

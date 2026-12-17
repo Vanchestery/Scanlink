@@ -18,10 +18,16 @@ else if (inside && client)
         <SiteBar Who="@displayName" SignedIn="true" OnLeave="Leave">
             <nav class="nav no-print">
                 <button type="button" class="@(clientPlace == "new" ? "on" : null)" @onclick='() => clientPlace = "new"'>Новая заявка</button>
-                <button type="button" class="@(clientPlace == "mine" ? "on" : null)" @onclick='() => clientPlace = "mine"'>Мои заявки</button>
+                <button type="button" class="@(clientPlace == "mine" ? "on" : null)" @onclick='() => clientPlace = "mine"'>
+                    Мои заявки
+                    @if (answers > 0)
+                    {
+                        <span class="tally">@answers</span>
+                    }
+                </button>
             </nav>
         </SiteBar>
-        <ClientHome Name="@displayName" Section="@clientPlace" OnSent='() => clientPlace = "mine"' />
+        <ClientHome Name="@displayName" Section="@clientPlace" OnSent='() => clientPlace = "mine"' OnAnswers="MarkAnswers" />
     </div>
 }
 else if (inside && sender)
@@ -37,7 +43,13 @@ else if (inside && doctor)
         <SiteBar Who="@Who" SignedIn="true" OnLeave="Leave">
             <nav class="nav no-print">
                 <button type="button" class="@(place == "tape" ? "on" : null)" @onclick="ShowTape">Лента</button>
-                <button type="button" class="@(place == "requests" ? "on" : null)" @onclick="ShowRequests">Запросы</button>
+                <button type="button" class="@(place == "requests" ? "on" : null)" @onclick="ShowRequests">
+                    Запросы
+                    @if (waiting > 0)
+                    {
+                        <span class="tally">@waiting</span>
+                    }
+                </button>
                 <button type="button" class="@(place == "orgs" ? "on" : null)" @onclick="ShowOrgs">Организации</button>
                 <button type="button" class="@(place == "invites" ? "on" : null)" @onclick="ShowInvites">Приглашения</button>
             </nav>
@@ -47,9 +59,7 @@ else if (inside && doctor)
                 <div class="@(place == "tape" ? "fit" : "away")">
                     <Viewer StudyId="@studyId" StudyToken="studyToken" OnLeaveStudy="LeaveStudy" />
                 </div>
-                <div class="@(place == "tape" ? "away" : "fit")">
-                    <Cabinet Section="@place" ListToken="listToken" OnView="OpenStudy" />
-                </div>
+                <Cabinet Section="@place" ListToken="listToken" OnView="OpenStudy" OnWaiting="MarkWaiting" />
             </div>
         </div>
     </div>
@@ -109,6 +119,8 @@ else
     private int listToken = 1;
     private string place = "requests";
     private string clientPlace = "new";
+    private int waiting;
+    private int answers;
 
     private bool doctor => role == "doctor";
     private bool client => role == "client";
@@ -142,6 +154,8 @@ else
         authOpen = false;
         authRegister = false;
         place = oper ? "home" : "requests";
+        if (client)
+            answers = (await Door.Studies()).Count(item => item.AnswerFresh);
     }
 
     private void OpenAuth()
@@ -181,6 +195,10 @@ else
         place = "requests";
         listToken++;
     }
+
+    private void MarkWaiting(int count) => waiting = count;
+
+    private void MarkAnswers(int count) => answers = count;
 
     private void ShowOrgs()
     {

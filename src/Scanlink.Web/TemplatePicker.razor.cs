@@ -1,19 +1,22 @@
 using Microsoft.AspNetCore.Components;
-using Microsoft.JSInterop;
 
 namespace Scanlink.Web;
 
 public partial class TemplatePicker
 {
-    private const string SavedPrefix = "saved:";
+    internal const string FormSection = "scanlink-template-form";
 
-    private readonly List<SavedProtocolTemplate> templates = [];
-    private IJSObjectReference? module;
-    private string draftName = "";
-    private string? notice;
+    private readonly List<DoctorTemplateItem> templates = [];
+    private string selected = "";
+    private bool formOpen;
+    private bool editing;
+    private bool saving;
+    private string formName = "";
+    private string formConclusion = "";
+    private string? formError;
 
     [Inject]
-    private IJSRuntime Js { get; set; } = default!;
+    private DoorClient Door { get; set; } = default!;
 
     [Parameter]
     public ReportDraft Draft { get; set; } = default!;
@@ -21,77 +24,108 @@ public partial class TemplatePicker
     [Parameter]
     public EventCallback Changed { get; set; }
 
-    private string Selection =>
-        Draft.SavedName is { Length: > 0 } name ? SavedValue(name) : Draft.CatalogId;
+    protected override async Task OnInitializedAsync() => await Reload();
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    private void OpenCreate()
     {
-        if (!firstRender)
-            return;
+        formOpen = true;
+        editing = false;
+        saving = false;
+        formName = "";
+        formConclusion = "";
+        formError = null;
+    }
 
-        module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=21");
-        var json = await module.InvokeAsync<string>("loadProtocolTemplates");
-        templates.Clear();
-        templates.AddRange(ProtocolTemplates.Read(json));
-        StateHasChanged();
+    private void OpenEdit()
+    {
+        var found = templates.FirstOrDefault(item => item.Name == selected);
+        if (found is null)
+            return;
+        formOpen = true;
+        editing = true;
+        saving = false;
+        formName = found.Name;
+        formConclusion = found.Conclusion;
+        formError = null;
+    }
+
+    private void CloseForm()
+    {
+        formOpen = false;
+        saving = false;
+        formName = "";
+        formConclusion = "";
+        formError = null;
     }
 
     private async Task Choose(ChangeEventArgs args)
     {
-        notice = null;
-        var value = args.Value?.ToString() ?? "";
-        if (value.StartsWith(SavedPrefix, StringComparison.Ordinal))
-        {
-            var name = value[SavedPrefix.Length..];
-            var found = templates.FirstOrDefault(item => item.Name == name);
-            if (found is not null)
-                Draft.Apply(found);
-        }
-        else
-        {
-            Draft.CatalogId = ProtocolCatalogs.ById(value).Id;
-            Draft.SavedName = null;
-        }
-
+        selected = args.Value?.ToString() ?? "";
+        var found = templates.FirstOrDefault(item => item.Name == selected);
+        if (found is null)
+            return;
+        Draft.Conclusion = found.Conclusion;
+        Draft.SavedName = found.Name;
         await Changed.InvokeAsync();
     }
 
     private async Task Save()
     {
-        notice = null;
-        var name = draftName.Trim();
-        if (name.Length == 0)
+        if (saving)
+            return;
+        formError = null;
+        var name = editing ? formName : formName.Trim();
+        var text = formConclusion.Trim();
+        if (!editing && name.Length == 0)
         {
-            notice = "Введите имя шаблона.";
+            formError = "Введите имя шаблона.";
             return;
         }
 
-        var catalog = Draft.Catalog;
-        var stored = new SavedProtocolTemplate
+        saving = true;
+        var error = editing
+            ? await Door.UpdateTemplate(name, text)
+            : await Door.CreateTemplate(name, text);
+        saving = false;
+        if (error is not null)
         {
-            Name = name,
-            CatalogId = catalog.Id,
-            Conclusion = Draft.Conclusion,
-            Answers = catalog.Fields.ToDictionary(field => field.Key, field => Draft.Answer(field.Key)),
-        };
-        var index = templates.FindIndex(item => string.Equals(item.Name, name, StringComparison.Ordinal));
-        if (index >= 0)
-            templates[index] = stored;
-        else
-            templates.Add(stored);
+            formError = error switch
+            {
+                "taken" => "Шаблон с таким именем уже есть.",
+                "name" => "Введите имя шаблона.",
+                "text" => "Текст заключения слишком длинный.",
+                _ => "Не удалось сохранить шаблон.",
+            };
+            return;
+        }
 
-        Draft.SavedName = name;
-        if (module is not null)
-            await module.InvokeVoidAsync("saveProtocolTemplates", ProtocolTemplates.Write(templates));
-        notice = index >= 0 ? "Шаблон обновлён." : "Шаблон сохранён в этом браузере.";
+        await Reload();
+        selected = name;
+        var found = templates.FirstOrDefault(item => item.Name == selected);
+        if (found is not null)
+        {
+            Draft.Conclusion = found.Conclusion;
+            Draft.SavedName = found.Name;
+        }
+
+        CloseForm();
         await Changed.InvokeAsync();
     }
 
-    private static string SavedValue(string name) => SavedPrefix + name;
-
-    public async ValueTask DisposeAsync()
+    private async Task Reload()
     {
-        if (module is not null)
-            await module.DisposeAsync();
+        var desk = await Door.LoadDesk();
+        templates.Clear();
+        if (desk?.Templates is not null)
+        {
+            foreach (var item in desk.Templates)
+            {
+                if (!string.IsNullOrWhiteSpace(item.Name))
+                    templates.Add(item);
+            }
+        }
+
+        if (templates.All(item => item.Name != selected))
+            selected = "";
     }
 }

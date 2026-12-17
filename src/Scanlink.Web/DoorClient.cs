@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components.WebAssembly.Http;
 
@@ -237,6 +238,55 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
+    public async Task<FillingFile?> OpenStudyFile(string id)
+    {
+        var url = "api/studies/" + Uri.EscapeDataString(id) + "/file";
+        try
+        {
+            return await FillingFile.Open((from, to, token) => ReadSlice(url, from, to, token));
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<FileSlice?> ReadSlice(string url, long from, long to, CancellationToken token)
+    {
+        using var response = await SendRange(url, from, to, token);
+        if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+        {
+            var total = response.Content.Headers.ContentRange?.Length;
+            if (total is > 0 && from < total && to >= total)
+                return await ReadSlice(url, from, total.Value - 1, token);
+            return null;
+        }
+
+        if (!response.IsSuccessStatusCode)
+            return null;
+
+        var bytes = await response.Content.ReadAsByteArrayAsync(token);
+        if (response.StatusCode != HttpStatusCode.PartialContent)
+            return new FileSlice(0, bytes, bytes.LongLength);
+
+        var range = response.Content.Headers.ContentRange;
+        if (range?.From is not long start || range.Length is not long length || length <= 0 || bytes.Length == 0)
+            return null;
+        return new FileSlice(start, bytes, length);
+    }
+
+    private Task<HttpResponseMessage> SendRange(string url, long from, long to, CancellationToken token)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(from, to);
+        request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
+        return http.SendAsync(request, token);
+    }
+
     public async Task<string?> Accept(string id, int rubles, int waitMinutes)
     {
         try
@@ -295,6 +345,32 @@ public sealed class DoorClient(HttpClient http)
         catch (HttpRequestException)
         {
             return "offline";
+        }
+    }
+
+    public async Task<IReadOnlyList<PaymentNotice>> FreshPayments()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/payments/fresh", null);
+            if (!response.IsSuccessStatusCode)
+                return [];
+            return await response.Content.ReadFromJsonAsync<PaymentNotice[]>() ?? [];
+        }
+        catch (HttpRequestException)
+        {
+            return [];
+        }
+    }
+
+    public async Task SeePayment(int index)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/payments/" + index + "/seen", null);
+        }
+        catch (HttpRequestException)
+        {
         }
     }
 
@@ -371,6 +447,189 @@ public sealed class DoorClient(HttpClient http)
         }
     }
 
+    public async Task<DoctorDesk?> LoadDesk()
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, "api/doctor/desk", null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return await response.Content.ReadFromJsonAsync<DoctorDesk>();
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<bool> SaveDoctorProfile(string name, string institution, string? logo)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Put, "api/doctor/profile", new DoctorProfile(name, institution, logo));
+            return response.IsSuccessStatusCode;
+        }
+        catch (HttpRequestException)
+        {
+            return false;
+        }
+    }
+
+    public async Task<string?> CreateTemplate(string name, string conclusion) =>
+        await SendTemplate(HttpMethod.Post, name, conclusion);
+
+    public async Task<string?> UpdateTemplate(string name, string conclusion) =>
+        await SendTemplate(HttpMethod.Put, name, conclusion);
+
+    private async Task<string?> SendTemplate(HttpMethod method, string name, string conclusion)
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(new DoctorTemplate(name, conclusion), JsonSerializerOptions.Web);
+            using var request = new HttpRequestMessage(method, "api/doctor/templates");
+            request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
+            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var response = await http.SendAsync(request);
+            if (response.IsSuccessStatusCode)
+                return null;
+            return await ReadError(response) ?? "offline";
+        }
+        catch (HttpRequestException)
+        {
+            return "offline";
+        }
+    }
+
+    public async Task<string[]?> ListShots(string id)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, ShotRoot(id), null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return (await response.Content.ReadFromJsonAsync<ShotList>())?.Ids ?? [];
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<bool> SaveProtocol(string id, byte[] pdf)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/studies/" + Uri.EscapeDataString(id) + "/protocol");
+            request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
+            request.Content = new ByteArrayContent(pdf);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
+            using var response = await http.SendAsync(request);
+            return response.IsSuccessStatusCode;
+        }
+        catch (HttpRequestException)
+        {
+            return false;
+        }
+    }
+
+    public async Task<string?> SaveSigned(string id, Stream pdf)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/studies/" + Uri.EscapeDataString(id) + "/signed");
+            request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
+            request.Content = new StreamContent(pdf);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
+            using var response = await http.SendAsync(request);
+            if (response.IsSuccessStatusCode)
+                return null;
+            return await ReadError(response) ?? "offline";
+        }
+        catch (HttpRequestException)
+        {
+            return "offline";
+        }
+    }
+
+    public async Task<string?> ReleaseConclusion(string id)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/studies/" + Uri.EscapeDataString(id) + "/release", null);
+            if (response.IsSuccessStatusCode)
+                return null;
+            return await ReadError(response) ?? "offline";
+        }
+        catch (HttpRequestException)
+        {
+            return "offline";
+        }
+    }
+
+    public async Task<string?> ReleaseUnsigned(string id)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Post, "api/studies/" + Uri.EscapeDataString(id) + "/release-unsigned", null);
+            if (response.IsSuccessStatusCode)
+                return null;
+            return await ReadError(response) ?? "offline";
+        }
+        catch (HttpRequestException)
+        {
+            return "offline";
+        }
+    }
+
+    public async Task<string?> SaveShot(string id, byte[] pdf)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, ShotRoot(id));
+            request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
+            request.Content = new ByteArrayContent(pdf);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
+            using var response = await http.SendAsync(request);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return (await response.Content.ReadFromJsonAsync<ShotMade>())?.Id;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<byte[]?> ReadShot(string id, string shotId)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Get, ShotRoot(id) + "/" + Uri.EscapeDataString(shotId), null);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            return await response.Content.ReadAsByteArrayAsync();
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<bool> DeleteShot(string id, string shotId)
+    {
+        try
+        {
+            using var response = await Send(HttpMethod.Delete, ShotRoot(id) + "/" + Uri.EscapeDataString(shotId), null);
+            return response.IsSuccessStatusCode;
+        }
+        catch (HttpRequestException)
+        {
+            return false;
+        }
+    }
+
+    private static string ShotRoot(string id) => "api/studies/" + Uri.EscapeDataString(id) + "/shots";
+
     public async Task<string?> SendConclusion(string id, string text)
     {
         try
@@ -415,6 +674,10 @@ public sealed class DoorClient(HttpClient http)
 
     private sealed record DoorConclusion(string Text);
 
+    private sealed record ShotList(string[]? Ids);
+
+    private sealed record ShotMade(string? Id);
+
     private sealed record DoorAcceptStudy(int Rubles, int WaitMinutes);
 
     private sealed record DoorPrice(int Rubles);
@@ -422,6 +685,10 @@ public sealed class DoorClient(HttpClient http)
     private sealed record DoorPrices(int Routine, int Day, int Night, int Full);
 
     private sealed record DoorRepay(int Rubles);
+
+    private sealed record DoctorProfile(string Name, string Institution, string? LogoDataUrl);
+
+    private sealed record DoctorTemplate(string Name, string Conclusion);
 
     private sealed record DoorDebt(int Debt);
 
@@ -454,8 +721,20 @@ public sealed record StudyCard(
     int? AgeMonths = null,
     string Diagnosis = "",
     string VideoName = "",
-    bool VideoReady = false);
+    bool VideoReady = false,
+    bool ProtocolReady = false,
+    bool SignedReady = false,
+    bool Delivered = false,
+    bool NeedsRelease = false,
+    bool AnswerFresh = false,
+    bool Unsigned = false);
 
 public sealed record OrganizationAccount(string Login, string Name, int Debt, int Routine, int Day, int Night, int Full, bool Confirmed = false);
 
+public sealed record PaymentNotice(int Index, int Rubles, int DebtAfter);
+
 public sealed record StudySend(StudyCard? Card, string? Error);
+
+public sealed record DoctorTemplateItem(string Name, string Conclusion);
+
+public sealed record DoctorDesk(string Name, string Institution, string? LogoDataUrl, DoctorTemplateItem[]? Templates);

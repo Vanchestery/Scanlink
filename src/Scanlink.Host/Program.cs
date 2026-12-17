@@ -176,10 +176,11 @@ app.MapPost("/api/studies", async (HttpContext http, PracticeDoor door, Telegram
         try
         {
             using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            await telegram.Send(
+            var notice = await telegram.Send(
                 door.NoticeFor(result.Card.Id, login, result.Card.Note),
                 cancel.Token,
                 door.WaitRows(result.Card.Id));
+            door.RememberTelegram(result.Card.Id, notice);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {
@@ -201,7 +202,7 @@ app.MapGet("/api/studies/{id}/file", (string id, ClaimsPrincipal user, PracticeD
     var opened = door.OpenStudy(id, user.Identity!.Name!, role.Value);
     if (opened is null)
         return Results.NotFound();
-    return Results.File(opened.Value.Stream, "application/octet-stream", opened.Value.FileName);
+    return Results.File(opened.Value.Stream, "application/octet-stream", opened.Value.FileName, enableRangeProcessing: true);
 });
 
 app.MapPost("/api/studies/{id}/video", (string id, VideoBody body, ClaimsPrincipal user, PracticeDoor door) =>
@@ -255,19 +256,135 @@ app.MapGet("/api/studies/{id}/video", (string id, ClaimsPrincipal user, Practice
     return Results.File(opened.Value.Stream, opened.Value.ContentType, enableRangeProcessing: true);
 });
 
-app.MapPost("/api/studies/{id}/conclusion", (string id, ConclusionBody body, ClaimsPrincipal user, PracticeDoor door) =>
+app.MapGet("/api/studies/{id}/shots", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var shots = door.Shots(id, user.Identity!.Name!, DoorRole.Doctor);
+    return shots is null ? Results.NotFound() : Results.Ok(new { ids = shots });
+});
+
+app.MapPost("/api/studies/{id}/shots", async (string id, HttpContext http, PracticeDoor door) =>
+{
+    if (RoleOf(http.User) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var buffer = new byte[StudyStore.MaxShotBytes + 1];
+    var length = 0;
+    int read;
+    while (length < buffer.Length && (read = await http.Request.Body.ReadAsync(buffer.AsMemory(length))) > 0)
+        length += read;
+    var (fault, shotId) = door.AddShot(id, http.User.Identity!.Name!, DoorRole.Doctor, buffer.AsSpan(0, length));
+    return fault == StudyFault.None ? Results.Ok(new { id = shotId }) : AsStudyFault(fault);
+}).DisableAntiforgery();
+
+app.MapGet("/api/studies/{id}/shots/{shotId}", (string id, string shotId, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var opened = door.OpenShot(id, shotId, user.Identity!.Name!, DoorRole.Doctor);
+    if (opened is null)
+        return Results.NotFound();
+    return Results.File(opened.Value.Stream, "application/pdf");
+});
+
+app.MapPost("/api/studies/{id}/protocol", async (string id, HttpContext http, PracticeDoor door) =>
+{
+    if (RoleOf(http.User) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    using var buffer = new MemoryStream();
+    var chunk = new byte[64 * 1024];
+    int read;
+    while ((read = await http.Request.Body.ReadAsync(chunk)) > 0)
+    {
+        if (buffer.Length + read > StudyStore.MaxBytes)
+            return AsStudyFault(StudyFault.Size);
+        buffer.Write(chunk, 0, read);
+    }
+
+    var fault = door.SaveProtocol(id, http.User.Identity!.Name!, DoorRole.Doctor, buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+}).DisableAntiforgery();
+
+app.MapGet("/api/studies/{id}/protocol", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var opened = door.OpenProtocol(id, user.Identity!.Name!, DoorRole.Doctor);
+    if (opened is null)
+        return Results.NotFound();
+    return NamedDownload.Pdf(opened.Value.Stream, opened.Value.FileName);
+});
+
+app.MapPost("/api/studies/{id}/signed", async (string id, HttpContext http, PracticeDoor door) =>
+{
+    if (RoleOf(http.User) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    using var buffer = new MemoryStream();
+    var chunk = new byte[64 * 1024];
+    int read;
+    while ((read = await http.Request.Body.ReadAsync(chunk)) > 0)
+    {
+        if (buffer.Length + read > StudyStore.MaxBytes)
+            return AsStudyFault(StudyFault.Size);
+        buffer.Write(chunk, 0, read);
+    }
+
+    var fault = door.SaveSigned(id, http.User.Identity!.Name!, DoorRole.Doctor, buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+}).DisableAntiforgery();
+
+app.MapPost("/api/studies/{id}/release", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var fault = door.ReleaseConclusion(id, user.Identity!.Name!, DoorRole.Doctor);
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+});
+
+app.MapPost("/api/studies/{id}/release-unsigned", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var fault = door.ReleaseUnsigned(id, user.Identity!.Name!, DoorRole.Doctor);
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+});
+
+app.MapGet("/api/studies/{id}/conclusion.pdf", (string id, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    var role = RoleOf(user);
+    if (role is not (DoorRole.Client or DoorRole.Sender))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var opened = door.OpenConclusion(id, user.Identity!.Name!, role.Value);
+    if (opened is null)
+        return Results.NotFound();
+    return NamedDownload.Pdf(opened.Value.Stream, opened.Value.FileName);
+});
+
+app.MapDelete("/api/studies/{id}/shots/{shotId}", (string id, string shotId, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var fault = door.RemoveShot(id, shotId, user.Identity!.Name!, DoorRole.Doctor);
+    return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
+});
+
+app.MapPost("/api/studies/{id}/conclusion", async (string id, ConclusionBody body, ClaimsPrincipal user, PracticeDoor door, TelegramDoor telegram) =>
 {
     if (RoleOf(user) != DoorRole.Doctor)
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     var fault = door.Conclude(id, body.Text ?? "", DateTimeOffset.UtcNow);
+    if (fault == StudyFault.None)
+        await RetireNotice(telegram, door, id);
     return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
 });
 
-app.MapPost("/api/studies/{id}/accept", (string id, QuoteBody body, ClaimsPrincipal user, PracticeDoor door) =>
+app.MapPost("/api/studies/{id}/accept", async (string id, QuoteBody body, ClaimsPrincipal user, PracticeDoor door, TelegramDoor telegram) =>
 {
     if (RoleOf(user) != DoorRole.Doctor)
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     var fault = door.AcceptPrivate(id, body.Rubles, body.WaitMinutes, DateTimeOffset.UtcNow);
+    if (fault == StudyFault.None)
+        await RetireNotice(telegram, door, id);
     return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
 });
 
@@ -325,6 +442,20 @@ app.MapPost("/api/organizations/{login}/repay", (string login, RepayBody body, C
     return fault == StudyFault.None ? Results.NoContent() : AsStudyFault(fault);
 });
 
+app.MapGet("/api/payments/fresh", (ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Sender)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    return Results.Ok(door.FreshPayments(user.Identity!.Name!));
+});
+
+app.MapPost("/api/payments/{index:int}/seen", (int index, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Sender)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    return door.MarkPaymentSeen(user.Identity!.Name!, index) ? Results.NoContent() : Results.NotFound();
+});
+
 app.MapGet("/api/balance", (ClaimsPrincipal user, PracticeDoor door) =>
 {
     if (RoleOf(user) != DoorRole.Sender)
@@ -332,6 +463,34 @@ app.MapGet("/api/balance", (ClaimsPrincipal user, PracticeDoor door) =>
     var debt = door.Debt(user.Identity!.Name!);
     return debt is null ? Results.NotFound() : Results.Ok(new { debt });
 });
+
+app.MapGet("/api/doctor/desk", (ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var desk = door.DoctorDesk(user.Identity!.Name!);
+    return Results.Ok(new
+    {
+        name = desk.Name,
+        institution = desk.Institution,
+        logoDataUrl = desk.Logo,
+        templates = desk.Templates.Select(item => new { name = item.Name, conclusion = item.Conclusion }),
+    });
+});
+
+app.MapPut("/api/doctor/profile", (DoctorProfileBody body, ClaimsPrincipal user, PracticeDoor door) =>
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var saved = door.SaveDoctorProfile(user.Identity!.Name!, body.Name ?? "", body.Institution ?? "", body.LogoDataUrl, DateTimeOffset.UtcNow);
+    return saved ? Results.NoContent() : Results.Json(new { error = "invalid" }, statusCode: StatusCodes.Status400BadRequest);
+});
+
+app.MapPost("/api/doctor/templates", (DoctorTemplateBody body, ClaimsPrincipal user, PracticeDoor door) =>
+    DoctorTemplate(user, door, body, create: true));
+
+app.MapPut("/api/doctor/templates", (DoctorTemplateBody body, ClaimsPrincipal user, PracticeDoor door) =>
+    DoctorTemplate(user, door, body, create: false));
 
 app.MapFallbackToFile("index.html");
 app.Run();
@@ -387,6 +546,23 @@ static DoorRole? RoleOf(ClaimsPrincipal user)
     return DoorAccounts.ParseRole(user.FindFirstValue(ClaimTypes.Role));
 }
 
+static IResult DoctorTemplate(ClaimsPrincipal user, PracticeDoor door, DoctorTemplateBody body, bool create)
+{
+    if (RoleOf(user) != DoorRole.Doctor)
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var fault = create
+        ? door.CreateDoctorTemplate(user.Identity!.Name!, body.Name ?? "", body.Conclusion ?? "", DateTimeOffset.UtcNow)
+        : door.UpdateDoctorTemplate(user.Identity!.Name!, body.Name ?? "", body.Conclusion ?? "", DateTimeOffset.UtcNow);
+    return fault switch
+    {
+        null => Results.NoContent(),
+        "taken" => Results.Json(new { error = "taken" }, statusCode: StatusCodes.Status409Conflict),
+        "missing" => Results.Json(new { error = "missing" }, statusCode: StatusCodes.Status404NotFound),
+        "text" => Results.Json(new { error = "text" }, statusCode: StatusCodes.Status400BadRequest),
+        _ => Results.Json(new { error = "name" }, statusCode: StatusCodes.Status400BadRequest),
+    };
+}
+
 static IResult AsFault(InviteFault fault) => fault switch
 {
     InviteFault.Taken => Results.Json(new { error = "taken" }, statusCode: StatusCodes.Status409Conflict),
@@ -413,6 +589,15 @@ static IResult AsStudyFault(StudyFault fault) => fault switch
     StudyFault.Diagnosis => Results.Json(new { error = "diagnosis" }, statusCode: StatusCodes.Status400BadRequest),
     _ => Results.NotFound(),
 };
+
+static async Task RetireNotice(TelegramDoor telegram, PracticeDoor door, string id)
+{
+    var messages = door.TakeTelegram(id);
+    if (messages.Count == 0)
+        return;
+    using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+    await telegram.Retire(messages, cancel.Token);
+}
 
 static IResult InviteLink(ClaimsPrincipal user, PracticeDoor door, HttpContext http, DoorRole role)
 {
@@ -458,3 +643,7 @@ internal sealed record PriceBody(int Rubles);
 internal sealed record PricesBody(int Routine, int Day, int Night, int Full);
 
 internal sealed record RepayBody(int Rubles);
+
+internal sealed record DoctorProfileBody(string? Name, string? Institution, string? LogoDataUrl);
+
+internal sealed record DoctorTemplateBody(string? Name, string? Conclusion);

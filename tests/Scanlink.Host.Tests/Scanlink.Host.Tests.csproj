@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Scanlink.Host\Scanlink.Host.csproj" />
+    <ProjectReference Include="..\..\src\Scanlink.Web\Scanlink.Web.csproj" />
   </ItemGroup>
 
 </Project>

@@ -34,14 +34,30 @@
             </div>
             <div class="tool-group">
                 <button type="button" class="button ghost tool" @onclick="OpenPrint" disabled="@NoWaves">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7.5h14" /><path d="M5 12h14" /><path d="M5 16.5h8" /></svg>
+                    Настройка печати
+                </button>
+                <button type="button" class="button ghost tool" @onclick="PrintTrace" disabled="@(NoWaves || printPreparing)">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V4.5h10V8" /><path d="M6 16.5H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-1" /><path d="M7 13.5h10V20H7z" /></svg>
                     Печать
+                </button>
+                <button type="button" class="button ghost tool" @onclick="SaveShot" disabled="@(NoWaves || shotSaving)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5h10v15H7z" /><path d="M9.5 8.5h5" /></svg>
+                    Снимок для отчёта
+                </button>
+                <button type="button" class="button ghost tool shots" @onclick="OpenShots" disabled="@NoWaves">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5h6l1.5 2H20v8H4z" /></svg>
+                    Просмотр снимков
+                    @if (shotIds.Count > 0)
+                    {
+                        <span class="shot-count">@shotIds.Count</span>
+                    }
                 </button>
                 <button type="button" class="button ghost tool @(!string.IsNullOrWhiteSpace(conclusion) ? "on" : null)" @onclick="OpenConclusion" disabled="@NoWaves">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.5h12v13H6z" /><path d="M9 9.5h6M9 13h6" /></svg>
                     Заключение
                 </button>
-                <button type="button" class="button ghost tool" @onclick="OpenReport" disabled="@NoWaves">
+                <button type="button" class="button ghost tool" @onclick="OpenReport" disabled="@(NoWaves || reportPreparing)">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7L18.5 8V20.5H7z" /><path d="M14 3.5V8h4.5" /><path d="M9.5 12.5h5M9.5 16h5" /></svg>
                     Отчет
                 </button>
@@ -149,21 +165,57 @@
             }
         </div>
         <p class="print-only">@PrintSummary</p>
-        @if (!string.IsNullOrEmpty(MontageNote))
-        {
-            <p class="hint">@MontageNote</p>
-        }
-        @if (notchSkipped)
-        {
-            <p class="hint">Режектор @notchHz?.ToString("0.##", russian) Гц пропущен: для этой частоты дискретизации он попал бы на край спектра.</p>
-        }
-        @if (error is not null)
-        {
-            <p class="error">@error</p>
-        }
     </header>
 
     <div class="workspace">
+        <div class="tape-toast no-print" role="status">
+            @if (ShowToast("montage", MontageNote))
+            {
+                <p>
+                    <span>@MontageNote</span>
+                    <button type="button" class="report-x" aria-label="Закрыть" @onclick='() => CloseToast("montage", MontageNote)'>×</button>
+                </p>
+            }
+            @if (ShowToast("notch", NotchNote))
+            {
+                <p>
+                    <span>@NotchNote</span>
+                    <button type="button" class="report-x" aria-label="Закрыть" @onclick='() => CloseToast("notch", NotchNote)'>×</button>
+                </p>
+            }
+            @if (ShowToast("error", error))
+            {
+                <p class="bad">
+                    <span>@error</span>
+                    <button type="button" class="report-x" aria-label="Закрыть" @onclick='() => CloseToast("error", error)'>×</button>
+                </p>
+            }
+            @if (!printOpen && ShowToast("print", printError))
+            {
+                <p class="bad">
+                    <span>@printError</span>
+                    <button type="button" class="report-x" aria-label="Закрыть" @onclick='() => CloseToast("print", printError)'>×</button>
+                </p>
+            }
+            @if (ShowToast("prep", printPrep))
+            {
+                <p>
+                    <span>@printPrep</span>
+                    <button type="button" class="report-x" aria-label="Закрыть" @onclick='() => CloseToast("prep", printPrep)'>×</button>
+                </p>
+            }
+            @if (ShowToast("shot", shotNote))
+            {
+                <p class="@(shotNote == ShotSavedNote ? "ok" : null)">
+                    @if (shotNote == ShotSavedNote)
+                    {
+                        <span class="toast-check" aria-hidden="true">✓</span>
+                    }
+                    <span>@shotNote</span>
+                    <button type="button" class="report-x" aria-label="Закрыть" @onclick='() => CloseToast("shot", shotNote)'>×</button>
+                </p>
+            }
+        </div>
         <div class="stage" @ref="stage">
             @if (loading)
             {
@@ -391,17 +443,10 @@
     @if (labelMenu)
     {
         <div class="label-backdrop no-print" @onclick="CloseLabelMenu"></div>
-        <div class="label-menu no-print" style="@LabelMenuStyle">
-            @foreach (var group in LabelGroups)
+        <div class="label-menu no-print" @ref="labelMenuPop" style="@LabelMenuStyle">
+            @foreach (var item in Labels)
             {
-                @if (group.Title.Length > 0)
-                {
-                    <div class="label-group">@group.Title</div>
-                }
-                @foreach (var item in group.Items)
-                {
-                    <button type="button" @onclick="() => ChooseLabel(item)">@item</button>
-                }
+                <button type="button" @onclick="() => ChooseLabel(item)">@item</button>
             }
             @if (pendingNote >= 0)
             {
@@ -414,7 +459,7 @@
         <div class="report-layer">
             <section class="report-card print-pick" role="dialog" aria-modal="true" aria-labelledby="print-title">
                 <header class="report-head">
-                    <h2 id="print-title">Печать сигнала</h2>
+                    <h2 id="print-title">Настройка печати</h2>
                     <button type="button" class="report-x" @onclick="() => printOpen = false">×</button>
                 </header>
                 <div class="report-block">
@@ -457,7 +502,66 @@
             </section>
         </div>
     }
-    <ReportDialog Open="reportOpen" Draft="reportDraft" ExamStart="@(recording?.Start ?? default)" DurationSeconds="@(recording?.RecordedSpanSeconds ?? 0)" Probes="protocolProbes" OnClose="CloseReport" />
+    @if (shotsOpen)
+    {
+        <div class="report-layer shot-layer">
+            <section class="report-card shot-view" role="dialog" aria-modal="true" aria-labelledby="shot-title">
+                <header class="report-head">
+                    <h2 id="shot-title">Снимки для отчёта</h2>
+                    @if (shotIds.Count > 0)
+                    {
+                        <span class="report-step">@(shotIndex + 1) / @shotIds.Count</span>
+                    }
+                    <button type="button" class="report-x" @onclick="CloseShots" aria-label="Закрыть">×</button>
+                </header>
+                @if (shotIds.Count == 0)
+                {
+                    <p class="hint">Снимков пока нет.</p>
+                }
+                else
+                {
+                    <div class="shot-stage">
+                        <aside class="shot-rail" aria-label="Все снимки">
+                            @for (var i = 0; i < shotIds.Count; i++)
+                            {
+                                var index = i;
+                                <div class="shot-thumb @(index == shotIndex ? "on" : null)">
+                                    <iframe src="@ShotPreview(shotIds[index])" loading="lazy" tabindex="-1" title="@($"Снимок {index + 1}")"></iframe>
+                                    <button type="button" @onclick="() => ShowShot(index)" aria-label="@($"Снимок {index + 1}")"></button>
+                                </div>
+                            }
+                        </aside>
+                        <button type="button" class="button ghost" @onclick="() => ShowShot(shotIndex - 1)" disabled="@(shotIndex <= 0)" aria-label="Предыдущий">‹</button>
+                        @if (shotUrl is not null)
+                        {
+                            <iframe class="shot-frame" title="Снимок для отчёта" src="@(shotUrl + "#navpanes=0&pagemode=none&view=Fit")"></iframe>
+                        }
+                        else
+                        {
+                            <p class="hint">Открываю снимок…</p>
+                        }
+                        <button type="button" class="button ghost" @onclick="() => ShowShot(shotIndex + 1)" disabled="@(shotIndex >= shotIds.Count - 1)" aria-label="Следующий">›</button>
+                    </div>
+                    <footer class="report-actions">
+                        <button type="button" class="button ghost" @onclick="DeleteShot" disabled="@shotBusy">Удалить</button>
+                    </footer>
+                }
+            </section>
+        </div>
+    }
+    @if (reportPreparing)
+    {
+        <div class="boot report-prep no-print" role="status" aria-live="polite">
+            <div class="boot-trace" aria-hidden="true">
+                <svg class="boot-wave ink" viewBox="0 8 320 64" preserveAspectRatio="none">
+                    <path d="M0 40 q4 -6 8 0 t8 0 t8 0 t8 0 q5 -10 10 0 t10 0 t10 0 t10 0 q3 -4 6 0 t6 0 t6 0 l6 0 l4 -28 l5 46 l4 -24 l5 6 q6 -12 12 0 t12 0 t12 0 t12 0 q4 -7 8 0 t8 0 t8 0 t8 0 t8 0 t8 0 q5 -14 10 0 t10 0 t10 0 t10 0 q4 -6 8 0 t8 0 t8 0 t8 0 t8 0 t8 0 t8 0 t8 0 t8 0" />
+                </svg>
+                <span class="report-pen-run"><span class="boot-pen"></span></span>
+            </div>
+            <div class="boot-text"><span>Готовлю отчет</span></div>
+        </div>
+    }
+    <ReportDialog Open="reportOpen" Draft="reportDraft" ExamStart="@(recording?.Start ?? default)" DurationSeconds="@(recording?.RecordedSpanSeconds ?? 0)" Probes="protocolProbes" Rhythm="rhythmRows" StudyId="@StudyId" OnClose="CloseReport" />
     <div @ref="videoPanel" class="video-float no-print @(videoOpen ? null : "off")">
         <div class="video-float-bar" data-drag>
             <button type="button" class="video-float-note @(string.IsNullOrEmpty(videoNote) ? "off" : null)" data-note title="@(videoCanAsk ? "Изменить стыковку" : null)" disabled="@(!videoCanAsk)" @onclick="ReopenVideoAsk">@videoNote</button>

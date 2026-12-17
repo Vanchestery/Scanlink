@@ -2,12 +2,18 @@
 
 <div class="work">
     <nav class="nav">
-        <button type="button" class="@(section == "new" ? "on" : null)" @onclick='() => section = "new"'>Новое</button>
-        <button type="button" class="@(section == "list" ? "on" : null)" @onclick='() => section = "list"'>Запросы</button>
+        <button type="button" class="@(section == "new" ? "on" : null)" @onclick='() => OpenSection("new")'>Новое</button>
+        <button type="button" class="@(section == "list" ? "on" : null)" @onclick='() => OpenSection("list")'>
+            Запросы
+            @if (studies.Count(item => item.AnswerFresh) > 0)
+            {
+                <span class="tally">@studies.Count(item => item.AnswerFresh)</span>
+            }
+        </button>
     </nav>
     <div class="work-main pane">
         <header class="org-title">
-            <h1>@(string.IsNullOrWhiteSpace(Name) ? "Исследования" : Name)</h1>
+            <h1>@(string.IsNullOrWhiteSpace(Name) ? "Исследования" : ShownName.WithSpaces(Name))</h1>
             @if (debt is int due)
             {
                 <p>Задолженность @due ₽</p>
@@ -50,17 +56,19 @@
             <button type="button" class="@(sex == "Мужской" ? "on" : null)" @onclick='() => sex = "Мужской"' disabled="@busy">Мужской</button>
             <button type="button" class="@(sex == "Женский" ? "on" : null)" @onclick='() => sex = "Женский"' disabled="@busy">Женский</button>
         </div>
-        <label>
-            Возраст, лет
-            <input @bind="ageYears" @bind:event="oninput" maxlength="3" inputmode="numeric" disabled="@busy" />
-        </label>
-        @if (AskMonths)
-        {
+        <div class="age-fields">
             <label>
-                Месяцев
-                <input @bind="ageMonths" @bind:event="oninput" maxlength="2" inputmode="numeric" disabled="@busy" />
+                Возраст, лет
+                <input @bind="ageYears" @bind:event="oninput" maxlength="3" inputmode="numeric" disabled="@busy" />
             </label>
-        }
+            @if (AskMonths)
+            {
+                <label>
+                    Месяцев
+                    <input @bind="ageMonths" @bind:event="oninput" maxlength="2" inputmode="numeric" disabled="@busy" />
+                </label>
+            }
+        </div>
         <label>
             Предварительный диагноз
             <textarea rows="2" @bind="diagnosis" maxlength="500" disabled="@busy"></textarea>
@@ -88,11 +96,45 @@
             }
             else
             {
+                var waiting = studies.Count(item => !item.Delivered);
+                var answered = studies.Count(item => item.Delivered);
+                var shown = studies.Where(item => queue == "done" ? item.Delivered : !item.Delivered).ToArray();
+                <div class="request-filters">
+                    <div class="filter-line">
+                        <span class="filter-name">Очередь</span>
+                        <button type="button" class="@(queue == "wait" ? "on" : null)" @onclick='() => queue = "wait"'>
+                            Ждёт заключения
+                            @if (waiting > 0)
+                            {
+                                <span class="tally">@waiting</span>
+                            }
+                        </button>
+                        <button type="button" class="@(queue == "done" ? "on" : null)" @onclick='() => queue = "done"'>
+                            Получен ответ
+                            @if (answered > 0)
+                            {
+                                <span class="tally">@answered</span>
+                            }
+                        </button>
+                    </div>
+                </div>
+                @if (shown.Length == 0)
+                {
+                    <p class="empty">Таких запросов нет.</p>
+                }
+                else
+                {
                 <ul class="requests">
-                    @foreach (var item in studies)
+                    @foreach (var item in shown)
                     {
                         <li>
                             <StudyFacts Item="item" />
+                            @if (item.Delivered)
+                            {
+                                <div class="request-actions">
+                                    <a class="button" href="@($"api/studies/{item.Id}/conclusion.pdf")" @onclick="ReloadSoon">Скачать заключение</a>
+                                </div>
+                            }
                             @if (item.VideoName.Length > 0 && !item.VideoReady)
                             {
                                 <VideoAttach Resume="true" StudyId="@item.Id" ExpectName="@item.VideoName" OnDone="Reload" />
@@ -100,17 +142,42 @@
                         </li>
                     }
                 </ul>
+                }
             }
         }
     </div>
 </div>
+@{
+    var notices = Notices();
+    var at = notices.Length == 0 ? 0 : Math.Clamp(noticeAt, 0, notices.Length - 1);
+}
+@if (notices.Length > 0)
+{
+    var item = notices[at];
+    <aside class="corner-card no-print">
+        <div class="corner-head">
+            <strong>@item.Title</strong>
+            @if (notices.Length > 1)
+            {
+                <span class="report-step">@(at + 1) / @notices.Length</span>
+            }
+            <button type="button" class="report-x" aria-label="Закрыть" @onclick="() => HideNotice(item)">×</button>
+        </div>
+        <span class="reply-label">@item.Label</span>
+        <p>@item.Text</p>
+    </aside>
+}
 
 @code {
     [Parameter]
     public string Name { get; set; } = "";
 
     private readonly List<StudyCard> studies = [];
+    private readonly List<PaymentNotice> payments = [];
+    private readonly HashSet<string> hiddenAnswers = [];
     private int? debt;
+    private int noticeAt;
+    private string queue = "wait";
     private IBrowserFile? file;
     private string section = "new";
     private string note = "";
@@ -129,8 +196,13 @@
 
     protected override async Task OnInitializedAsync()
     {
-        debt = await Door.Balance();
-        await Reload();
+        await ReloadNotices();
+    }
+
+    private async Task OpenSection(string next)
+    {
+        section = next;
+        await ReloadNotices();
     }
 
     private async Task Pick(InputFileChangeEventArgs args)
@@ -197,15 +269,64 @@
         ageMonths = "";
         diagnosis = "";
         section = "list";
-        debt = await Door.Balance();
-        await Reload();
+        await ReloadNotices();
     }
 
     private bool AskMonths => int.TryParse(ageYears.Trim(), out var years) && years is >= 0 and < 2;
+
+    private async Task ReloadNotices()
+    {
+        debt = await Door.Balance();
+        await Reload();
+        payments.Clear();
+        payments.AddRange(await Door.FreshPayments());
+        if (noticeAt >= Notices().Length)
+            noticeAt = 0;
+    }
+
+    private Notice[] Notices()
+    {
+        var list = new List<Notice>();
+        foreach (var item in studies)
+        {
+            if (!item.AnswerFresh || hiddenAnswers.Contains(item.Id))
+                continue;
+            var title = string.IsNullOrWhiteSpace(item.ClientName) ? "Заявка" : item.ClientName;
+            list.Add(new Notice(item.Id, null, title, "Ответ", "Заключение пришло."));
+        }
+
+        foreach (var item in payments)
+            list.Add(new Notice(null, item.Index, "Ян", "Погашение", $"{item.Rubles} ₽. Задолженность {item.DebtAfter} ₽."));
+        return list.ToArray();
+    }
+
+    private async Task HideNotice(Notice item)
+    {
+        if (item.Payment is int index)
+        {
+            payments.RemoveAll(payment => payment.Index == index);
+            await Door.SeePayment(index);
+        }
+        else if (item.StudyId is string id)
+        {
+            hiddenAnswers.Add(id);
+        }
+
+        if (noticeAt >= Notices().Length)
+            noticeAt = 0;
+    }
 
     private async Task Reload()
     {
         studies.Clear();
         studies.AddRange(await Door.Studies());
     }
+
+    private async Task ReloadSoon()
+    {
+        await Task.Delay(700);
+        await ReloadNotices();
+    }
+
+    private sealed record Notice(string? StudyId, int? Payment, string Title, string Label, string Text);
 }

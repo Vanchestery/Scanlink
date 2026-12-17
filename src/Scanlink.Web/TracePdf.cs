@@ -43,7 +43,10 @@ public static class TracePdf
     private const double PtPerMm = 72d / 25.4d;
     private const double Edge = 12;
     private const double CaliperColumn = 16;
-    private const double Footer = 28;
+    private const double Footer = 46;
+    private const double AxisDrop = 14;
+    private const double ProbeMark = 16;
+    private const double HeaderInset = 10 * PtPerMm;
 
     private static readonly string[] ProbeColors = ["#1d6b52", "#1d4e89", "#9a3412", "#6b3fa0", "#0f766e", "#a16207", "#9f1239", "#3f6212"];
 
@@ -104,15 +107,17 @@ public static class TracePdf
             using var graphics = XGraphics.FromPdfPage(page);
             var pageStart = startSeconds + pageIndex * pageSeconds;
             var cursor = 16d;
-            graphics.DrawString("Лента ЭЭГ", title, XBrushes.Black, Edge, cursor);
+            const string sheetTitle = "Лента ЭЭГ";
+            var titleWidth = graphics.MeasureString(sheetTitle, title).Width;
+            graphics.DrawString(sheetTitle, title, XBrushes.Black, pageWidth - Edge - titleWidth, cursor);
             cursor += 14;
             if (!string.IsNullOrWhiteSpace(patient))
             {
-                graphics.DrawString(patient.Trim(), body, XBrushes.Black, Edge, cursor);
+                graphics.DrawString(patient.Trim(), body, XBrushes.Black, HeaderInset, cursor);
                 cursor += 12;
             }
 
-            graphics.DrawString(examLine, body, new XSolidBrush(XColor.FromArgb(0x3d, 0x4a, 0x5c)), Edge, cursor);
+            graphics.DrawString(examLine, body, new XSolidBrush(XColor.FromArgb(0x3d, 0x4a, 0x5c)), HeaderInset, cursor);
             var top = cursor + 8;
             var bottom = pageHeight - Footer;
             var left = Edge;
@@ -173,6 +178,7 @@ public static class TracePdf
 
             var second = Math.Min(width * 0.18, mmPerSec * PtPerMm);
             DrawTimeScale(graphics, scale, label, pageStart, pageSeconds, left, width, bottom, second);
+            DrawProbeScale(graphics, label, probes, pageStart, pageSeconds, left, width, bottom);
         }
 
         using var output = new MemoryStream();
@@ -299,7 +305,7 @@ public static class TracePdf
     private static void DrawTimeScale(XGraphics graphics, XPen pen, XFont font, double pageStart, double pageSeconds, double left, double width, double bottom, double second)
     {
         var ink = new XSolidBrush(XColor.FromArgb(0x3d, 0x4a, 0x5c));
-        var axis = bottom + 3;
+        var axis = bottom + AxisDrop;
         graphics.DrawLine(pen, left, axis, left + width, axis);
         var barLeft = left + width - second;
         graphics.DrawLine(pen, barLeft, axis - 4, left + width, axis - 4);
@@ -313,13 +319,52 @@ public static class TracePdf
             var x = left + (t - pageStart) / pageSeconds * width;
             if (x < left - 0.4 || x > left + width + 0.4)
                 continue;
-            graphics.DrawLine(pen, x, axis, x, axis + 5);
+            graphics.DrawLine(pen, x, axis - 4, x, axis);
             var text = Clock(t);
             var size = graphics.MeasureString(text, font);
             var textX = x - size.Width / 2;
             if (textX < left - 1 || textX + size.Width > barLeft - 4)
                 continue;
-            graphics.DrawString(text, font, ink, textX, axis + 15);
+            graphics.DrawString(text, font, ink, textX, axis - 6);
+        }
+    }
+
+    private static void DrawProbeScale(XGraphics graphics, XFont font, IReadOnlyList<ProtocolProbe> probes, double pageStart, double pageSeconds, double left, double width, double bottom)
+    {
+        if (probes.Count == 0 || pageSeconds <= 0)
+            return;
+
+        var axis = bottom + AxisDrop;
+        var mark = axis + ProbeMark;
+        var pageEnd = pageStart + pageSeconds;
+        for (var i = 0; i < probes.Count; i++)
+        {
+            var probe = probes[i];
+            var start = probe.StartSeconds;
+            var end = start + probe.Seconds;
+            if (end <= pageStart || start >= pageEnd)
+                continue;
+
+            var color = new XSolidBrush(Hex(ProbeColors[i % ProbeColors.Length]));
+            var pen = new XPen(Hex(ProbeColors[i % ProbeColors.Length]), 1.2);
+            var from = Math.Max(start, pageStart);
+            var to = Math.Min(end, pageEnd);
+            var x0 = left + (from - pageStart) / pageSeconds * width;
+            var x1 = left + (to - pageStart) / pageSeconds * width;
+            graphics.DrawLine(pen, x0, mark, Math.Max(x0 + 1.5, x1), mark);
+            if (start >= pageStart && start <= pageEnd)
+                graphics.DrawLine(pen, x0, axis, x0, mark);
+            if (end >= pageStart && end <= pageEnd)
+                graphics.DrawLine(pen, left + (end - pageStart) / pageSeconds * width, axis, left + (end - pageStart) / pageSeconds * width, mark);
+
+            var name = probe.Name.Trim();
+            if (name.Length == 0)
+                continue;
+            var size = graphics.MeasureString(name, font);
+            var textX = x0 + 3;
+            if (textX + size.Width > left + width - 2)
+                textX = Math.Max(left, left + width - size.Width - 2);
+            graphics.DrawString(name, font, color, textX, mark - 4);
         }
     }
 

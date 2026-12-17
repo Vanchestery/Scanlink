@@ -1,7 +1,7 @@
 @if (Open)
 {
     <div class="report-layer">
-        <section class="report-card" role="dialog" aria-modal="true" aria-labelledby="report-title">
+        <section class="report-card @(step == ReportStep.Doctor ? "compact" : step == ReportStep.Setup ? "setup" : null)" role="dialog" aria-modal="true" aria-labelledby="report-title">
             <header class="report-head no-print">
                 <h2 id="report-title">@Title</h2>
                 @if (StepLabel is not null)
@@ -18,21 +18,37 @@
                     <label class="report-check"><input type="checkbox" @bind="Draft.IncludePatient" /> Данные пациента</label>
                     <label class="report-check"><input type="checkbox" @bind="Draft.IncludeDoctor" /> Данные врача и медицинского учреждения</label>
                 </div>
-                @if (!Draft.IncludePatient)
-                {
-                    <TemplatePicker Draft="Draft" />
-                }
-                <p class="hint">Протокол остаётся в браузере и никуда не отправляется.</p>
+                <label class="report-field">
+                    <span>Описание</span>
+                    <select @bind="Draft.CatalogId">
+                        @foreach (var catalog in ProtocolCatalogs.BuiltIn)
+                        {
+                            <option value="@catalog.Id">@catalog.Title</option>
+                        }
+                    </select>
+                </label>
+                <p class="hint">PDF остаётся на этом компьютере. Шаблоны и карточка врача хранятся в учётной записи.</p>
                 <footer class="report-actions">
                     <button type="button" class="button" @onclick="Start">Начать</button>
                 </footer>
             }
             else if (step == ReportStep.Patient)
             {
-                <TemplatePicker Draft="Draft" Changed="Refresh" />
                 <div class="report-grid no-print">
-                    <h3>Паспортные данные</h3>
-                    <label>ФИО пациента<input @bind="Draft.PatientName" maxlength="200" /></label>
+                    <div class="name-fields">
+                        <label>
+                            Фамилия
+                            <input @bind="Surname" maxlength="40" autocomplete="family-name" />
+                        </label>
+                        <label>
+                            Имя
+                            <input @bind="Given" maxlength="40" autocomplete="given-name" />
+                        </label>
+                        <label>
+                            Отчество
+                            <input @bind="Patronymic" maxlength="40" autocomplete="additional-name" />
+                        </label>
+                    </div>
                     <div class="report-sex">
                         <span>Пол</span>
                         <button type="button" class="@(Draft.Sex == "Мужской" ? "on" : null)" @onclick='() => Draft.Sex = "Мужской"'>Мужской</button>
@@ -55,6 +71,7 @@
                     <p class="hint">На момент обследования</p>
                     <h3>Медицинские данные</h3>
                     <label>Диагноз<input @bind="Draft.Diagnosis" maxlength="500" /></label>
+                    <TemplatePicker Draft="Draft" Changed="Refresh" />
                     <label>Заключение<textarea @bind="Draft.Conclusion" maxlength="4000" rows="4"></textarea></label>
                 </div>
                 <footer class="report-actions">
@@ -66,7 +83,20 @@
             {
                 <div class="report-grid no-print">
                     <h3>Врач</h3>
-                    <label>ФИО врача<input @bind="Draft.DoctorName" maxlength="200" /></label>
+                    <div class="name-fields">
+                        <label>
+                            Фамилия
+                            <input @bind="DoctorSurname" maxlength="40" autocomplete="family-name" />
+                        </label>
+                        <label>
+                            Имя
+                            <input @bind="DoctorGiven" maxlength="40" autocomplete="given-name" />
+                        </label>
+                        <label>
+                            Отчество
+                            <input @bind="DoctorPatronymic" maxlength="40" autocomplete="additional-name" />
+                        </label>
+                    </div>
                     <h3>Медицинское учреждение</h3>
                     <label>Название медицинского учреждения<input @bind="Draft.Institution" maxlength="300" /></label>
                     <label class="button ghost file">
@@ -105,22 +135,27 @@
                     }
                 </div>
                 <footer class="report-actions">
-                    <button type="button" class="button" @onclick="FormProtocol">Сформировать протокол</button>
-                    <button type="button" class="button ghost" @onclick="Back">Назад</button>
-                </footer>
-            }
-            else
-            {
-                <footer class="report-actions">
-                    <button type="button" class="button" @onclick="DownloadPdf">Скачать PDF</button>
-                    <button type="button" class="button ghost" @onclick="PrintProtocol">Печать</button>
+                    <button type="button" class="button" @onclick="FormProtocol" disabled="@savingProtocol">Сформировать протокол</button>
                     <button type="button" class="button ghost" @onclick="Back">Назад</button>
                 </footer>
                 @if (pdfError is not null)
                 {
                     <p class="error">@pdfError</p>
                 }
-                <p class="hint">PDF скачивается на этот компьютер и на сервер не уходит.</p>
+            }
+            else
+            {
+                <footer class="report-actions">
+                    <button type="button" class="button" @onclick="DownloadPdf">Скачать PDF</button>
+                    <button type="button" class="button ghost" @onclick="PrintProtocol">Печать</button>
+                    <button type="button" class="button" @onclick="Close">Завершить</button>
+                    <button type="button" class="button ghost" @onclick="Back">Назад</button>
+                </footer>
+                @if (pdfError is not null)
+                {
+                    <p class="error">@pdfError</p>
+                }
+                <p class="hint">@(protocolStored ? "Протокол лежит в запросе, справа от «Просмотр». Скачать можно сейчас или позже на работе. Снимки на ленте после этого можно удалить." : "PDF скачивается на этот компьютер.")</p>
                 <article class="protocol-sheet">
                     <header class="protocol-head">
                         <div>
@@ -153,6 +188,137 @@
                             }
                         </ul>
                     }
+                    @if (Rhythm.Count > 0)
+                    {
+                        <h3>@RhythmTables.AmplitudeTitle</h3>
+                        <div class="rhythm-scroll">
+                            <table class="rhythm">
+                                <thead>
+                                    <tr>
+                                        <th rowspan="2">Проба</th>
+                                        <th colspan="4">Передние</th>
+                                        <th colspan="4">Центральные</th>
+                                        <th colspan="4">Задние</th>
+                                    </tr>
+                                    <tr>
+                                        @for (var region = 0; region < 3; region++)
+                                        {
+                                            <th>δ</th><th>θ</th><th>α</th><th>β</th>
+                                        }
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in Rhythm)
+                                    {
+                                        <tr>
+                                            <td>@row.Name</td>
+                                            @foreach (var region in new[] { RhythmRegion.Anterior, RhythmRegion.Central, RhythmRegion.Posterior })
+                                            {
+                                                @foreach (var value in row.Amplitude(region))
+                                                {
+                                                    <td>@RhythmTables.Microvolts(value)</td>
+                                                }
+                                            }
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                        <h3>@RhythmTables.AsymmetryTitle</h3>
+                        <div class="rhythm-scroll">
+                            <table class="rhythm">
+                                <thead>
+                                    <tr>
+                                        <th>Проба</th>
+                                        <th>Дельта</th>
+                                        <th>Тета</th>
+                                        <th>Альфа</th>
+                                        <th>Бета</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in Rhythm)
+                                    {
+                                        <tr>
+                                            <td>@row.Name</td>
+                                            @foreach (var cell in row.Asymmetry)
+                                            {
+                                                <td>@cell</td>
+                                            }
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                        <h3>@RhythmTables.SlowTitle</h3>
+                        <div class="rhythm-scroll">
+                            <table class="rhythm">
+                                <thead>
+                                    <tr>
+                                        <th rowspan="2">Проба</th>
+                                        <th colspan="2">Передние</th>
+                                        <th colspan="2">Центральные</th>
+                                        <th colspan="2">Задние</th>
+                                    </tr>
+                                    <tr>
+                                        @for (var region = 0; region < 3; region++)
+                                        {
+                                            <th>S</th><th>D</th>
+                                        }
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in Rhythm)
+                                    {
+                                        <tr>
+                                            <td>@row.Name</td>
+                                            @foreach (var region in new[] { RhythmRegion.Anterior, RhythmRegion.Central, RhythmRegion.Posterior })
+                                            {
+                                                @foreach (var cell in row.Slow(region))
+                                                {
+                                                    <td>@cell</td>
+                                                }
+                                            }
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                        <h3>@RhythmTables.AlphaTitle</h3>
+                        <div class="rhythm-scroll">
+                            <table class="rhythm">
+                                <thead>
+                                    <tr>
+                                        <th rowspan="2">Проба</th>
+                                        <th colspan="2">Передние</th>
+                                        <th colspan="2">Центральные</th>
+                                        <th colspan="2">Задние</th>
+                                    </tr>
+                                    <tr>
+                                        @for (var region = 0; region < 3; region++)
+                                        {
+                                            <th>S</th><th>D</th>
+                                        }
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in Rhythm)
+                                    {
+                                        <tr>
+                                            <td>@row.Name</td>
+                                            @foreach (var region in new[] { RhythmRegion.Anterior, RhythmRegion.Central, RhythmRegion.Posterior })
+                                            {
+                                                @foreach (var cell in row.Alpha(region))
+                                                {
+                                                    <td>@cell</td>
+                                                }
+                                            }
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
                     <h3>@Draft.Catalog.Title</h3>
                     @foreach (var group in Draft.Catalog.Groups)
                     {
@@ -178,5 +344,20 @@
                 </article>
             }
         </section>
+        @if (askDownload)
+        {
+            <div class="report-layer offer-layer">
+                <section class="report-card compact" role="dialog" aria-modal="true" aria-labelledby="offer-title">
+                    <header class="report-head">
+                        <h2 id="offer-title">Отчёт готов, скачать?</h2>
+                    </header>
+                    <footer class="report-actions">
+                        <button type="button" class="button" @onclick="() => AnswerDownload(true)">Да</button>
+                        <button type="button" class="button ghost" @onclick="() => AnswerDownload(false)">Нет</button>
+                    </footer>
+                </section>
+            </div>
+        }
     </div>
+    <SectionOutlet SectionName="@TemplatePicker.FormSection" />
 }

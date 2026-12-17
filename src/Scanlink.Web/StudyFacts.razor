@@ -15,7 +15,7 @@
     }
     <div><dt>Длительность</dt><dd>@(string.IsNullOrWhiteSpace(Item.Reading) ? "—" : Item.Reading)</dd></div>
     <div><dt>Отправлено</dt><dd>@When(Item.RequestedAt)</dd></div>
-    <div><dt>Статус</dt><dd>@(Item.Conclusion is null ? "Ждёт заключения" : "Заключение готово")</dd></div>
+    <div><dt>Статус</dt><dd class="@StatusClass">@Status</dd></div>
     @if (Doctor && Item.ListRubles is int listPrice && string.IsNullOrEmpty(Item.Reply))
     {
         <div><dt>Цена</dt><dd>@(string.IsNullOrEmpty(Item.SenderName) ? "По прайсу" : "По карточке") @listPrice ₽</dd></div>
@@ -52,6 +52,14 @@
 
     [Parameter]
     public bool Doctor { get; set; }
+
+    private string? StatusClass => Item.Unsigned ? "status-unsigned" : Item.Delivered ? "status-sent" : null;
+
+    private string Status => Item.Unsigned
+        ? Doctor ? "Отправлен не подписанный" : "Получен неподписанный"
+        : Item.Delivered
+            ? Doctor ? "Заключение отправлено" : "Получен ответ"
+            : Item.Conclusion is null ? "Ждёт заключения" : "Заключение готово";
 
     private static string When(DateTimeOffset moment) =>
         moment.ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));

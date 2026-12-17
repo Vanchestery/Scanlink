@@ -1,4 +1,4 @@
-<div class="auth-layer" @ref="layer" tabindex="-1" @onkeydown="Key" @onclick="OnClose">
+<div class="auth-layer" @ref="layer" tabindex="-1" @onkeydown="Key">
     <section class="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title" @onclick:stopPropagation="true">
         <button type="button" class="report-x" @onclick="OnClose" aria-label="Закрыть">×</button>
         @if (register)

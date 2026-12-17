@@ -33,11 +33,12 @@ public sealed class TelegramDoor
 
     public bool HasChat => ChatId() is not null;
 
-    public async Task Send(string text, CancellationToken cancellation, TelegramButton[][]? rows = null)
+    /// <summary>Отправляет сообщение и возвращает его номер в чате.</summary>
+    public async Task<long?> Send(string text, CancellationToken cancellation, TelegramButton[][]? rows = null)
     {
         var chat = ChatId();
         if (token is null || chat is null)
-            return;
+            return null;
 
         var fields = new Dictionary<string, string>
         {
@@ -47,9 +48,63 @@ public sealed class TelegramDoor
         if (rows is { Length: > 0 })
             fields["reply_markup"] = Markup(rows);
         using var body = new FormUrlEncodedContent(fields);
-        using var response = await http.PostAsync(SendAddress(), body, cancellation);
+        using var response = await http.PostAsync(Address("sendMessage"), body, cancellation);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException($"Telegram {(int)response.StatusCode}");
+        return SentMessageId(await response.Content.ReadAsStringAsync(cancellation));
+    }
+
+    /// <summary>
+    /// Убирает из чата сообщения закрытого запроса. Телеграм удаляет только сообщения моложе 48 часов,
+    /// старое сообщение бота вместо этого теряет кнопки и получает текст «Запрос закрыт.».
+    /// </summary>
+    public async Task Retire(IReadOnlyList<long> messages, CancellationToken cancellation)
+    {
+        var chat = ChatId();
+        if (token is null || chat is null)
+            return;
+
+        foreach (var message in messages)
+        {
+            try
+            {
+                var id = message.ToString(CultureInfo.InvariantCulture);
+                using (var remove = new FormUrlEncodedContent(new Dictionary<string, string> { ["chat_id"] = chat, ["message_id"] = id }))
+                using (var removed = await http.PostAsync(Address("deleteMessage"), remove, cancellation))
+                {
+                    if (removed.IsSuccessStatusCode)
+                        continue;
+                }
+
+                using var edit = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["chat_id"] = chat,
+                    ["message_id"] = id,
+                    ["text"] = "Запрос закрыт.",
+                });
+                using var edited = await http.PostAsync(Address("editMessageText"), edit, cancellation);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+            {
+            }
+        }
+    }
+
+    public static long? SentMessageId(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.TryGetProperty("result", out var result)
+                && result.TryGetProperty("message_id", out var id)
+                && id.TryGetInt64(out var value)
+                    ? value
+                    : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     public async Task Answer(string callbackId, CancellationToken cancellation)
@@ -62,7 +117,7 @@ public sealed class TelegramDoor
             {
                 ["callback_query_id"] = callbackId,
             });
-            using var response = await http.PostAsync(AnswerAddress(), body, cancellation);
+            using var response = await http.PostAsync(Address("answerCallbackQuery"), body, cancellation);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {
@@ -138,8 +193,9 @@ public sealed class TelegramDoor
                         continue;
                     var data = query.TryGetProperty("data", out var dataValue) ? dataValue.GetString() : null;
                     var queryId = query.TryGetProperty("id", out var idValue) ? idValue.GetString() : null;
+                    long? pressed = query.TryGetProperty("message", out var source) ? MessageId(source) : null;
                     if (!string.IsNullOrEmpty(data))
-                        list.Add(new TelegramUpdate(null, data, queryId));
+                        list.Add(new TelegramUpdate(null, data, queryId, pressed));
                     continue;
                 }
 
@@ -149,7 +205,7 @@ public sealed class TelegramDoor
                     continue;
                 if (words.StartsWith('/'))
                     continue;
-                list.Add(new TelegramUpdate(words, null, null));
+                list.Add(new TelegramUpdate(words, null, null, MessageId(message)));
             }
         }
         catch (JsonException)
@@ -196,6 +252,9 @@ public sealed class TelegramDoor
             return false;
         }
     }
+
+    private static long? MessageId(JsonElement message) =>
+        message.TryGetProperty("message_id", out var id) && id.TryGetInt64(out var value) ? value : null;
 
     private static bool SameChat(JsonElement message, long chatId)
     {
@@ -280,16 +339,14 @@ public sealed class TelegramDoor
             : 0;
     }
 
-    private Uri SendAddress() => new($"https://api.telegram.org/bot{token}/sendMessage");
-
-    private Uri AnswerAddress() => new($"https://api.telegram.org/bot{token}/answerCallbackQuery");
+    private Uri Address(string method) => new($"https://api.telegram.org/bot{token}/{method}");
 
     private Uri UpdatesAddress() => new($"https://api.telegram.org/bot{token}/getUpdates?timeout=25&offset={SavedOffset().ToString(CultureInfo.InvariantCulture)}");
 }
 
 public readonly record struct TelegramButton(string Label, string Data);
 
-public sealed record TelegramUpdate(string? Text, string? CallbackData, string? CallbackId);
+public sealed record TelegramUpdate(string? Text, string? CallbackData, string? CallbackId, long? MessageId = null);
 
 public sealed class TelegramLink : BackgroundService
 {
@@ -370,6 +427,12 @@ public sealed class TelegramLink : BackgroundService
 
         if (reply is null)
             return;
-        await door.Send(reply.Text, cancellation, reply.Rows);
+        if (reply.Study is not null)
+            practice.RememberTelegram(reply.Study, update.MessageId);
+        if (reply.Study is not null && reply.Closed)
+            await door.Retire(practice.TakeTelegram(reply.Study), cancellation);
+        var sent = await door.Send(reply.Text, cancellation, reply.Rows);
+        if (reply.Study is not null && !reply.Closed)
+            practice.RememberTelegram(reply.Study, sent);
     }
 }

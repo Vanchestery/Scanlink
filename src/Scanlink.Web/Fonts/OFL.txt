@@ -1,4 +1,8 @@
-﻿Copyright (c) 2010, ParaType Ltd. (http://www.paratype.com/public),
+﻿Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic),
+with Reserved Font Name "Noto Sans".
+NotoSans-Greek.ttf is the Greek subset used for δ, θ, α and β.
+
+Copyright (c) 2010, ParaType Ltd. (http://www.paratype.com/public),
 with Reserved Font Names "PT Sans" and "ParaType".
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1 

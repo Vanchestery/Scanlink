@@ -61,6 +61,39 @@ public class PracticeDoorTests
     }
 
     [Fact]
+    public void A_doctors_templates_and_clinic_stay_on_the_account()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "scanlink-practice-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(directory, "practice.json");
+        var store = PracticeStore.Open(path, iterations: 1_000);
+        const string logo = "data:image/png;base64,aaaa";
+
+        var created = store.CreateTemplate("yan", "Детский", "Первая строка.\nВторая.", Now);
+        var duplicate = store.CreateTemplate("yan", "Детский", "Другой текст.", Now);
+        var revised = store.UpdateTemplate("yan", "Детский", "Альфа замедлена.\nВторая.", Now);
+        var missing = store.UpdateTemplate("yan", "Нет такого", "Текст.", Now);
+        var saved = store.SaveDoctorFile("yan", "Иванов Иван Иванович", "Клиника Сон", logo, Now);
+        var rejected = store.SaveDoctorFile("yan", "Иванов Иван Иванович", "Клиника Сон", "http://example", Now);
+
+        var again = PracticeStore.Open(path, iterations: 1_000);
+        var desk = again.DeskFor("yan");
+
+        Assert.Null(created);
+        Assert.Equal("taken", duplicate);
+        Assert.Null(revised);
+        Assert.Equal("missing", missing);
+        Assert.True(saved);
+        Assert.False(rejected);
+        Assert.Equal("Иванов Иван Иванович", desk.Name);
+        Assert.Equal("Клиника Сон", desk.Institution);
+        Assert.Equal(logo, desk.Logo);
+        Assert.Equal("Альфа замедлена.\nВторая.", Assert.Single(desk.Templates).Conclusion);
+        Assert.Empty(again.DeskFor("mira").Templates);
+        Assert.DoesNotContain("Другой текст.", File.ReadAllText(path));
+        Directory.Delete(directory, recursive: true);
+    }
+
+    [Fact]
     public void A_broken_file_does_not_block_the_door()
     {
         var directory = Path.Combine(Path.GetTempPath(), "scanlink-practice-" + Guid.NewGuid().ToString("N"));

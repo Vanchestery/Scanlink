@@ -15,11 +15,22 @@
 
 <body>
     <div id="app">
-        <svg class="loading-progress">
-            <circle r="40%" cx="50%" cy="50%" />
-            <circle r="40%" cx="50%" cy="50%" />
-        </svg>
-        <div class="loading-progress-text"></div>
+        <div class="boot" role="status">
+            <div class="boot-mark">Невролаб</div>
+            <div class="boot-trace" aria-hidden="true">
+                <svg class="boot-wave" viewBox="0 8 320 64" preserveAspectRatio="none">
+                    <defs>
+                        <path id="boot-wave" d="M0 40 q4 -6 8 0 t8 0 t8 0 t8 0 q5 -10 10 0 t10 0 t10 0 t10 0 q3 -4 6 0 t6 0 t6 0 l6 0 l4 -28 l5 46 l4 -24 l5 6 q6 -12 12 0 t12 0 t12 0 t12 0 q4 -7 8 0 t8 0 t8 0 t8 0 t8 0 t8 0 q5 -14 10 0 t10 0 t10 0 t10 0 q4 -6 8 0 t8 0 t8 0 t8 0 t8 0 t8 0 t8 0 t8 0 t8 0" />
+                    </defs>
+                    <use href="#boot-wave" />
+                </svg>
+                <div class="boot-fill">
+                    <svg class="boot-wave ink" viewBox="0 8 320 64" preserveAspectRatio="none"><use href="#boot-wave" /></svg>
+                </div>
+                <span class="boot-pen"></span>
+            </div>
+            <div class="boot-text"><span>Загружаю программу</span><span class="boot-percent"></span></div>
+        </div>
     </div>
 
     <div id="blazor-error-ui">

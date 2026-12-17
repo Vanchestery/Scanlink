@@ -80,6 +80,30 @@ public static class Montage
         _ => [],
     };
 
+    /// <summary>
+    /// Строки ленты. На биполяре сначала пары ЭЭГ, поликанал — отдельной нижней строкой.
+    /// </summary>
+    public static IReadOnlyList<DerivedPair> Arrange(string montage, IReadOnlyList<NamedChannel> channels)
+    {
+        if (Pairs(montage).Count == 0)
+        {
+            return channels
+                .Where(channel => channel.SampleRateHz > 0)
+                .Select(channel => new DerivedPair(channel.Label, channel.Index, -1, channel.SampleRateHz))
+                .ToArray();
+        }
+
+        var derived = Resolve(montage, channels).ToList();
+        foreach (var channel in channels)
+        {
+            if (channel.SampleRateHz <= 0 || !PolyLead.IsNamed(channel.Label))
+                continue;
+            derived.Add(new DerivedPair(channel.Label, channel.Index, -1, channel.SampleRateHz));
+        }
+
+        return derived;
+    }
+
     public static IReadOnlyList<DerivedPair> Resolve(string montage, IReadOnlyList<NamedChannel> channels)
     {
         var pairs = Pairs(montage);
@@ -89,7 +113,7 @@ public static class Montage
         var hits = new List<ChannelHit>();
         foreach (var channel in channels)
         {
-            if (channel.SampleRateHz <= 0)
+            if (channel.SampleRateHz <= 0 || PolyLead.IsNamed(channel.Label))
                 continue;
             if (TryReadElectrode(channel.Label, out var electrode, out var reference))
                 hits.Add(new ChannelHit(channel.Index, channel.SampleRateHz, electrode, reference));

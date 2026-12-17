@@ -88,6 +88,12 @@
                 {
                     <li>
                         <StudyFacts Item="item" />
+                        @if (item.Delivered)
+                        {
+                            <div class="request-actions">
+                                <a class="button" href="@($"api/studies/{item.Id}/conclusion.pdf")" @onclick="ReloadSoon">Скачать заключение</a>
+                            </div>
+                        }
                         @if (item.VideoName.Length > 0 && !item.VideoReady)
                         {
                             <VideoAttach Resume="true" StudyId="@item.Id" ExpectName="@item.VideoName" OnDone="Reload" />
@@ -98,6 +104,26 @@
         }
     }
 </div>
+@{
+    var answered = Answered();
+    var at = answered.Length == 0 ? 0 : Math.Clamp(replyAt, 0, answered.Length - 1);
+}
+@if (answered.Length > 0)
+{
+    var item = answered[at];
+    <aside class="corner-card no-print">
+        <div class="corner-head">
+            <strong>@item.ClientName</strong>
+            @if (answered.Length > 1)
+            {
+                <span class="report-step">@(at + 1) / @answered.Length</span>
+            }
+            <button type="button" class="report-x" aria-label="Закрыть" @onclick="() => HideAnswer(item.Id)">×</button>
+        </div>
+        <span class="reply-label">Ответ</span>
+        <p>@item.Reply</p>
+    </aside>
+}
 
 @code {
     [Parameter]
@@ -108,6 +134,9 @@
 
     [Parameter]
     public EventCallback OnSent { get; set; }
+
+    [Parameter]
+    public EventCallback<int> OnAnswers { get; set; }
 
     private readonly List<StudyCard> studies = [];
     private string shownSection = "";
@@ -127,11 +156,14 @@
     private VideoAttach? video;
     private bool busy;
     private bool forSelf = true;
+    private int replyAt;
+    private readonly HashSet<string> replyHidden = [];
 
     protected override async Task OnInitializedAsync()
     {
         heading = Name;
         FillOwnName();
+        await Reload();
     }
 
     protected override async Task OnParametersSetAsync()
@@ -166,13 +198,8 @@
         message = null;
     }
 
-    private void FillOwnName()
-    {
-        var parts = heading.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        surname = parts.Length > 0 ? parts[0] : "";
-        given = parts.Length > 1 ? parts[1] : "";
-        patronymic = parts.Length > 2 ? string.Join(' ', parts.Skip(2)) : "";
-    }
+    private void FillOwnName() =>
+        (surname, given, patronymic) = PatientPassport.Split(heading);
 
     private async Task Pick(InputFileChangeEventArgs args)
     {
@@ -236,12 +263,29 @@
         await OnSent.InvokeAsync();
     }
 
+    private StudyCard[] Answered() =>
+        studies.Where(item => !string.IsNullOrWhiteSpace(item.Reply) && !replyHidden.Contains(item.Id)).ToArray();
+
+    private void HideAnswer(string id)
+    {
+        replyHidden.Add(id);
+        if (replyAt >= Answered().Length)
+            replyAt = 0;
+    }
+
     private bool AskMonths => int.TryParse(ageYears.Trim(), out var years) && years is >= 0 and < 2;
 
     private async Task Reload()
     {
         studies.Clear();
         studies.AddRange(await Door.Studies());
+        await OnAnswers.InvokeAsync(studies.Count(item => item.AnswerFresh));
+    }
+
+    private async Task ReloadSoon()
+    {
+        await Task.Delay(700);
+        await Reload();
     }
 
     private static string When(DateTimeOffset moment) =>

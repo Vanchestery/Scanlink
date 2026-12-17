@@ -6,7 +6,7 @@
         {
             @if (!string.IsNullOrWhiteSpace(Who))
             {
-                <span class="site-who">@Who</span>
+                <span class="site-who">@ShownName.WithSpaces(Who)</span>
             }
             <button type="button" class="button ghost" @onclick="OnLeave">Выйти</button>
         }

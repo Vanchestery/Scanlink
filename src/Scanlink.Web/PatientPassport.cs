@@ -31,6 +31,21 @@ public static class PatientPassport
         return true;
     }
 
+    public static (string Surname, string Given, string Patronymic) Split(string? full)
+    {
+        var parts = (full ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var surname = parts.Length > 0 ? parts[0] : "";
+        var given = parts.Length > 1 ? parts[1] : "";
+        var patronymic = parts.Length > 2 ? string.Join(' ', parts.Skip(2)) : "";
+        return (surname, given, patronymic);
+    }
+
+    public static string Join(string? surname, string? given, string? patronymic)
+    {
+        var parts = new[] { surname?.Trim() ?? "", given?.Trim() ?? "", patronymic?.Trim() ?? "" };
+        return string.Join(' ', parts.Where(part => part.Length > 0));
+    }
+
     public static string? Check(string sex, string yearsText, string monthsText, string diagnosis, out int years, out int? months)
     {
         years = 0;

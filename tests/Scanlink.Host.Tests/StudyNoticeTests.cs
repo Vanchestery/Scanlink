@@ -153,8 +153,8 @@ public class StudyNoticeTests
         var id = new string('b', 32);
         var json = """
             {"ok":true,"result":[
-              {"update_id":8,"callback_query":{"id":"cb","data":"a:ID:60","message":{"chat":{"id":77,"type":"private"}}}},
-              {"update_id":9,"message":{"text":"4","chat":{"id":77,"type":"private"}}},
+              {"update_id":8,"callback_query":{"id":"cb","data":"a:ID:60","message":{"message_id":40,"chat":{"id":77,"type":"private"}}}},
+              {"update_id":9,"message":{"message_id":41,"text":"4","chat":{"id":77,"type":"private"}}},
               {"update_id":10,"message":{"text":"/start","chat":{"id":77,"type":"private"}}},
               {"update_id":11,"callback_query":{"id":"no","data":"a:ID:30","message":{"chat":{"id":5,"type":"private"}}}}
             ]}
@@ -166,7 +166,9 @@ public class StudyNoticeTests
         Assert.Equal(2, updates.Count);
         Assert.Equal($"a:{id}:60", updates[0].CallbackData);
         Assert.Equal("cb", updates[0].CallbackId);
+        Assert.Equal(40, updates[0].MessageId);
         Assert.Equal("4", updates[1].Text);
+        Assert.Equal(41, updates[1].MessageId);
     }
 
     [Fact]
@@ -197,19 +199,56 @@ public class StudyNoticeTests
         Assert.False(StudyReply.TryWait("a:zz:60", out _, out _));
     }
 
+    [Fact]
+    public async Task Send_returns_the_message_number_for_later_removal()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "scanlink-telegram-" + Guid.NewGuid().ToString("N"));
+        var handler = new RecordingHandler();
+        var door = new TelegramDoor(new HttpClient(handler), "token-test", "555", Path.Combine(directory, "telegram.chat"));
+
+        var sent = await door.Send("Новый запрос на ЭЭГ.", CancellationToken.None);
+
+        Assert.Equal(321, sent);
+        Assert.Null(TelegramDoor.SentMessageId("""{"ok":false}"""));
+    }
+
+    [Fact]
+    public async Task Closed_request_is_deleted_and_an_old_one_loses_its_buttons()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "scanlink-telegram-" + Guid.NewGuid().ToString("N"));
+        var handler = new RecordingHandler { RefuseDeleteOf = "11" };
+        var door = new TelegramDoor(new HttpClient(handler), "token-test", "555", Path.Combine(directory, "telegram.chat"));
+
+        await door.Retire([10, 11], CancellationToken.None);
+
+        Assert.Equal(["deleteMessage 10", "deleteMessage 11", "editMessageText 11"], handler.Calls);
+        var decoded = System.Net.WebUtility.UrlDecode(handler.Body);
+        Assert.Contains("Запрос закрыт.", decoded);
+        Assert.DoesNotContain("inline_keyboard", decoded);
+    }
+
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public HttpRequestMessage? Last { get; private set; }
 
         public string? Body { get; private set; }
 
+        public List<string> Calls { get; } = [];
+
+        public string? RefuseDeleteOf { get; init; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Last = request;
             Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            var method = request.RequestUri!.AbsolutePath.Split('/')[^1];
+            var message = System.Text.RegularExpressions.Regex.Match(Body ?? "", "message_id=(\\d+)").Groups[1].Value;
+            Calls.Add(message.Length > 0 ? method + " " + message : method);
+            if (method == "deleteMessage" && message == RefuseDeleteOf)
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"ok":false}""") };
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{"ok":true}"""),
+                Content = new StringContent("""{"ok":true,"result":{"message_id":321}}"""),
             };
         }
     }

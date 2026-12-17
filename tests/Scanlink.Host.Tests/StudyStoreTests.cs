@@ -76,7 +76,7 @@ public class StudyStoreTests
     }
 
     [Fact]
-    public void Conclusion_is_sent_once_and_a_foreign_file_is_refused()
+    public void A_revised_conclusion_replaces_the_text_and_a_foreign_file_is_refused()
     {
         using var door = Open();
         using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
@@ -84,6 +84,7 @@ public class StudyStoreTests
         var again = door.Submit("lena", "Лена", "note.txt", new MemoryStream("x"u8.ToArray()), "");
         var renamed = door.Submit("lena", "Лена", "scan.edf", new MemoryStream("%PDF-1.7 report"u8.ToArray()), "");
         var sent = door.Conclude(study.Card!.Id, "Альфа сохранена.");
+        var first = door.List("yan", DoorRole.Doctor)[0];
         var second = door.Conclude(study.Card.Id, "Другой текст.");
         var card = door.List("yan", DoorRole.Doctor)[0];
 
@@ -92,8 +93,10 @@ public class StudyStoreTests
         Assert.Equal(StudyFault.Type, renamed.Fault);
         Assert.Single(door.List("yan", DoorRole.Doctor));
         Assert.Equal(StudyFault.None, sent);
-        Assert.Equal(StudyFault.Closed, second);
-        Assert.Equal("Альфа сохранена.", card.Conclusion);
+        Assert.Equal(StudyFault.None, second);
+        Assert.Equal("Другой текст.", card.Conclusion);
+        Assert.Equal(first.ConcludedAt, card.ConcludedAt);
+        Assert.Equal(first.ChargedRubles, card.ChargedRubles);
         Assert.Null(door.Read(study.Card.Id, "ivan", DoorRole.Operator));
     }
 
@@ -133,12 +136,78 @@ public class StudyStoreTests
         Assert.Equal(8, door.List("clinic", DoorRole.Sender)[0].AgeMonths);
     }
 
+    [Fact]
+    public void Report_shots_stay_on_the_study_in_the_order_they_were_made()
+    {
+        using var door = Open();
+        door.Register("Лена", "lena", "password-client-9");
+        using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
+        var study = door.Submit("lena", "Лена", "night.edf", file, "");
+        var id = study.Card!.Id;
+        var plain = door.AddShot(id, "hello"u8.ToArray());
+        var made = new List<string>();
+        for (var i = 0; i < 21; i++)
+        {
+            var pdf = "%PDF-1.4\n"u8.ToArray().Append((byte)i).ToArray();
+            var added = door.AddShot(id, pdf);
+            Assert.Equal(StudyFault.None, added.Fault);
+            made.Add(added.ShotId);
+        }
+
+        Assert.Equal(StudyFault.Type, plain.Fault);
+        Assert.Equal(made, door.Shots(id, DoorRole.Doctor));
+        Assert.Null(door.Shots(id, DoorRole.Client));
+        Assert.Equal(StudyFault.Missing, door.AddShot(id, "%PDF-1.4\n"u8.ToArray(), DoorRole.Client).Fault);
+        var first = door.ReadShot(id, made[0], DoorRole.Doctor);
+        Assert.NotNull(first);
+        Assert.Equal((byte)'%', ReadAll(first!.Value.Stream)[0]);
+        Assert.Null(door.ReadShot(id, made[0], DoorRole.Client));
+        Assert.Equal(StudyFault.None, door.RemoveShot(id, made[3]));
+        var left = door.Shots(id, DoorRole.Doctor);
+        Assert.DoesNotContain(made[3], left!);
+        Assert.Equal(made.Where(item => item != made[3]), left);
+        var folder = Path.Combine(door.StudiesPath, id + ".shots");
+        Assert.False(File.Exists(Path.Combine(folder, made[3] + ".pdf")));
+        Assert.Equal(20, Directory.GetFiles(folder).Length);
+        Assert.Equal(left, door.ShotsAgain(id));
+    }
+
     private static byte[] ReadAll(Stream stream)
     {
         using var copy = new MemoryStream();
         stream.CopyTo(copy);
         stream.Dispose();
         return copy.ToArray();
+    }
+
+    [Fact]
+    public void A_signed_conclusion_stays_on_the_server_until_it_is_released()
+    {
+        using var door = Open();
+        door.Register("Лена", "lena", "password-client-9");
+        using var file = new MemoryStream("0       edf-bytes"u8.ToArray());
+        var study = door.Submit("lena", "Лена", "night.edf", file, "");
+        var id = study.Card!.Id;
+        var pdf = "%PDF-1.4\n"u8.ToArray();
+
+        Assert.Equal(StudyFault.Missing, door.SaveSigned(id, pdf));
+        Assert.Equal(StudyFault.None, door.SaveProtocol(id, pdf));
+        Assert.Equal(StudyFault.None, door.SaveSigned(id, pdf));
+        Assert.Null(door.ReadConclusion(id, "lena", DoorRole.Client));
+        Assert.True(door.List("yan", DoorRole.Doctor)[0].NeedsRelease);
+        Assert.False(door.List("lena", DoorRole.Client)[0].Delivered);
+
+        Assert.Equal(StudyFault.None, door.Release(id));
+        var doctor = door.List("yan", DoorRole.Doctor)[0];
+        var owner = door.List("lena", DoorRole.Client)[0];
+        Assert.True(doctor.Delivered);
+        Assert.False(doctor.NeedsRelease);
+        Assert.True(owner.AnswerFresh);
+        var opened = door.ReadConclusion(id, "lena", DoorRole.Client);
+        Assert.NotNull(opened);
+        Assert.Equal("%PDF-1.4\n", System.Text.Encoding.ASCII.GetString(ReadAll(opened!.Value.Stream)));
+        Assert.False(door.List("lena", DoorRole.Client)[0].AnswerFresh);
+        Assert.Null(door.ReadConclusion(id, "mira", DoorRole.Client));
     }
 
     private static Opened Open()
@@ -189,7 +258,33 @@ public class StudyStoreTests
         public (Stream Stream, string FileName)? Read(string id, string login, DoorRole role) =>
             door.OpenStudy(id, login, role);
 
+        public string StudiesPath => Path.Combine(directory, "studies");
+
+        public (StudyFault Fault, string ShotId) AddShot(string id, byte[] pdf, DoorRole role = DoorRole.Doctor) =>
+            door.AddShot(id, role == DoorRole.Doctor ? "yan" : "lena", role, pdf);
+
+        public IReadOnlyList<string>? Shots(string id, DoorRole role) =>
+            door.Shots(id, role == DoorRole.Doctor ? "yan" : "lena", role);
+
+        public (Stream Stream, string ShotId)? ReadShot(string id, string shotId, DoorRole role) =>
+            door.OpenShot(id, shotId, role == DoorRole.Doctor ? "yan" : "lena", role);
+
+        public StudyFault RemoveShot(string id, string shotId) =>
+            door.RemoveShot(id, shotId, "yan", DoorRole.Doctor);
+
+        public IReadOnlyList<string>? ShotsAgain(string id) =>
+            StudyStore.Open(StudiesPath).Shots(id, "yan", DoorRole.Doctor);
+
         public StudyFault Conclude(string id, string text) => door.Conclude(id, text, Now);
+
+        public StudyFault SaveProtocol(string id, byte[] pdf) => door.SaveProtocol(id, "yan", DoorRole.Doctor, pdf);
+
+        public StudyFault SaveSigned(string id, byte[] pdf) => door.SaveSigned(id, "yan", DoorRole.Doctor, pdf);
+
+        public StudyFault Release(string id) => door.ReleaseConclusion(id, "yan", DoorRole.Doctor);
+
+        public (Stream Stream, string FileName)? ReadConclusion(string id, string login, DoorRole role) =>
+            door.OpenConclusion(id, login, role);
 
         public void Dispose()
         {

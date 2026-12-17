@@ -45,7 +45,6 @@ public partial class Viewer : ComponentBase
     private string conclusion = "";
     private string conclusionDraft = "";
     private string? conclusionMessage;
-    private bool conclusionSent;
     private bool conclusionOpen;
     private bool conclusionBusy;
     private string studyClientName = "";
@@ -110,7 +109,10 @@ public partial class Viewer : ComponentBase
     private long playOriginMs;
     private string? watchedPaperId;
     private EdfRecording? recording;
-    private MemoryStream? held;
+    private IDisposable? held;
+    private int cacheEpoch;
+    private WaveChunk?[] chunks = [];
+    private bool cachePumping;
     private string? fileName;
     private string? error;
     private bool loading;
@@ -125,8 +127,17 @@ public partial class Viewer : ComponentBase
     private bool labelOn;
     private bool labelDrag;
     private bool labelMenu;
+    private bool placeLabelMenu;
+    private bool labelMenuPlaced;
     private double labelMenuX;
     private double labelMenuY;
+    private double labelMenuMax = 480;
+    private double menuFrameX;
+    private double menuFrameY;
+    private double menuFrameW;
+    private double menuFrameH;
+    private ElementReference labelMenuPop;
+    private int shotListEpoch;
     private double? pendingStart;
     private double? pendingEnd;
     private int pendingNote = -1;
@@ -136,6 +147,20 @@ public partial class Viewer : ComponentBase
     private double hoverX = -1;
     private double hoverY = -1;
     private bool printOpen;
+    private bool printPreparing;
+    private string? printPrep;
+    private const string PrintPrepNote = "Подготовка печати";
+    private bool shotsOpen;
+    private readonly List<string> shotIds = [];
+    private int shotIndex;
+    private string? shotUrl;
+    private const string ShotSavingNote = "Сохраняется снимок";
+    private const string ShotSavedNote = "Снимок сохранён";
+
+    private string? shotNote;
+    private bool shotBusy;
+    private bool shotSaving;
+    private int shotNoteToken;
     private string printScope = "screen";
     private int printProbe;
     private string printFromText = "0:00";
@@ -144,6 +169,7 @@ public partial class Viewer : ComponentBase
     private string? printError;
     private readonly List<TapeNote> notes = [];
     private bool reportOpen;
+    private bool reportPreparing;
     private readonly HashSet<string> hiddenChannels = [];
     private string montage = Montage.Monopolar;
     private ReportDraft reportDraft = new();
@@ -153,8 +179,6 @@ public partial class Viewer : ComponentBase
     private double viewStart;
     private const string PolyInk = "#c62828";
     private double uvPerMm = 7;
-    private bool gainHeld;
-    private double cachedReach = -1;
     private double mmPerSec = 30;
     private double? highPass = 0.7;
     private double? lowPass = 60;
@@ -179,8 +203,95 @@ public partial class Viewer : ComponentBase
 
     private bool AllShown => Leads.Count > 0 && hiddenChannels.Count == 0;
 
-    private bool notchSkipped =>
-        notchHz is double hz && Waves.Any(signal => signal.SampleRateHz is double rate && hz >= rate * 0.45);
+    private bool notchSkipped
+    {
+        get
+        {
+            if (notchHz is not double hz)
+                return false;
+
+            var eeg = false;
+            foreach (var lead in Leads)
+            {
+                if (IsPoly(lead))
+                    continue;
+                eeg = true;
+                if (hz < lead.SampleRateHz * 0.45)
+                    return false;
+            }
+
+            return eeg;
+        }
+    }
+
+    private string NotchNote => notchSkipped
+        ? $"Режектор {notchHz?.ToString("0.##", russian)} Гц пропущен: для этой частоты дискретизации он попал бы на край спектра."
+        : "";
+
+    private readonly HashSet<string> toastClosed = [];
+    private readonly Dictionary<string, string> toastArmed = [];
+    private readonly Dictionary<string, int> toastToken = [];
+    private int toastSerial;
+
+    private bool ShowToast(string key, string? text) =>
+        !string.IsNullOrEmpty(text) && !toastClosed.Contains(key + "\n" + text);
+
+    private void CloseToast(string key, string? text)
+    {
+        if (!string.IsNullOrEmpty(text))
+            toastClosed.Add(key + "\n" + text);
+    }
+
+    private void NoteToasts()
+    {
+        NoteToast("montage", MontageNote);
+        NoteToast("notch", NotchNote);
+        NoteToast("error", error);
+        NoteToast("print", printOpen ? null : printError);
+        if (shotNote is ShotSavingNote or ShotSavedNote)
+            return;
+        NoteToast("shot", shotNote);
+    }
+
+    private void NoteToast(string key, string? text)
+    {
+        if (string.IsNullOrEmpty(text) || !ShowToast(key, text))
+        {
+            toastArmed.Remove(key);
+            return;
+        }
+
+        if (toastArmed.TryGetValue(key, out var armed) && armed == text)
+            return;
+        toastArmed[key] = text;
+        var token = ++toastSerial;
+        toastToken[key] = token;
+        _ = RetireToast(key, text, token);
+    }
+
+    private async Task RetireToast(string key, string text, int token)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(30));
+        if (!toastToken.TryGetValue(key, out var current) || current != token)
+            return;
+        CloseToast(key, text);
+        if (key == "error" && error == text)
+            error = null;
+        if (key == "print" && printError == text)
+            printError = null;
+        if (key == "shot" && shotNote == text)
+            shotNote = null;
+        try
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private string ShotPreview(string shotId) =>
+        "api/studies/" + Uri.EscapeDataString(StudyId ?? "") + "/shots/" + Uri.EscapeDataString(shotId) + "#toolbar=0&navpanes=0&scrollbar=0&view=Fit";
 
     private IEnumerable<EdfSignal> Waves =>
         recording?.Signals.Where(signal => !signal.IsAnnotation && signal.SampleRateHz is > 0) ?? [];
@@ -191,21 +302,17 @@ public partial class Viewer : ComponentBase
         {
             if (recording is null)
                 return [];
-            if (montage == Montage.Monopolar)
-            {
-                return Waves
-                    .Select(signal => new TraceLead("s" + signal.Index, signal.Label, signal.SampleRateHz!.Value, signal.Index, -1))
-                    .ToArray();
-            }
 
-            var derived = Montage.Resolve(
+            return Montage.Arrange(
                     montage,
                     Waves.Select(signal => new NamedChannel(signal.Index, signal.Label, signal.SampleRateHz!.Value)).ToArray())
-                .Select(pair => new TraceLead(pair.Label, pair.Label, pair.SampleRateHz, pair.Grid1, pair.Grid2))
-                .ToList();
-            foreach (var signal in Waves.Where(signal => PolyLead.IsNamed(signal.Label)))
-                derived.Add(new TraceLead("s" + signal.Index, signal.Label, signal.SampleRateHz!.Value, signal.Index, -1));
-            return derived;
+                .Select(pair => new TraceLead(
+                    pair.Grid2 < 0 ? "s" + pair.Grid1 : pair.Label,
+                    pair.Label,
+                    pair.SampleRateHz,
+                    pair.Grid1,
+                    pair.Grid2))
+                .ToArray();
         }
     }
 
@@ -227,6 +334,8 @@ public partial class Viewer : ComponentBase
 
     private double VisibleSeconds =>
         paperWidth < 40 ? 10 : paperWidth / PixelsPerMillimetre / mmPerSec;
+
+    private double PixelsPerSecond => PixelsPerMillimetre * mmPerSec;
 
     private double MaxStart =>
         recording is null ? 0 : Math.Max(0, recording.RecordedSpanSeconds - VisibleSeconds);
@@ -323,12 +432,39 @@ public partial class Viewer : ComponentBase
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        NoteToasts();
+
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=26");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=31");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
             await ApplyStudyVideo();
+        }
+
+        if (placeLabelMenu && labelMenu && module is not null && !string.IsNullOrEmpty(canvas.Id) && !string.IsNullOrEmpty(labelMenuPop.Id))
+        {
+            placeLabelMenu = false;
+            try
+            {
+                var placed = await module.InvokeAsync<LabelSpot>(
+                    "placeLabelMenu",
+                    labelMenuPop,
+                    canvas,
+                    new { x = menuFrameX, y = menuFrameY, width = menuFrameW, height = menuFrameH },
+                    string.IsNullOrEmpty(timebar.Id) ? null : timebar);
+                labelMenuX = placed.Left;
+                labelMenuY = placed.Top;
+                labelMenuMax = Math.Max(120, placed.MaxHeight);
+            }
+            catch (JSException)
+            {
+                labelMenuX = 8;
+                labelMenuY = 8;
+            }
+
+            labelMenuPlaced = true;
+            StateHasChanged();
         }
 
         if (module is null || resizeRef is null || string.IsNullOrEmpty(paper.Id))
@@ -368,23 +504,40 @@ public partial class Viewer : ComponentBase
         conclusionMessage = null;
         infoOpen = false;
         await InvokeAsync(StateHasChanged);
+        FillingFile? incoming = null;
+        DownloadHold? hold = null;
         try
         {
-            var bytes = await Door.StudyFile(id);
-            if (generation != loadGeneration)
-                return;
-            if (bytes is null)
+            var fileTask = Door.OpenStudyFile(id);
+            var listTask = Door.Studies();
+            incoming = await fileTask;
+            if (incoming is null)
             {
+                await listTask;
+                if (generation != loadGeneration)
+                    return;
                 error = "Файл запроса не открылся.";
                 return;
             }
 
-            var list = await Door.Studies();
+            var headerTask = incoming.WaitAsync(Math.Min(incoming.Length, 256));
+            var list = await listTask;
             var card = list.FirstOrDefault(item => item.Id == id);
             if (generation != loadGeneration)
+            {
+                incoming.Dispose();
+                try
+                {
+                    await headerTask;
+                }
+                catch (Exception)
+                {
+                }
+
                 return;
+            }
+
             conclusion = card?.Conclusion ?? "";
-            conclusionSent = card?.Conclusion is not null;
             studyClientName = card?.ClientName ?? "";
             studySenderName = card?.SenderName ?? "";
             studySex = card?.Sex ?? "";
@@ -397,20 +550,39 @@ public partial class Viewer : ComponentBase
             studyListRubles = card?.ListRubles;
             studyAgreedRubles = card?.AgreedRubles;
             studyWaitMinutes = card?.WaitMinutes;
-            var buffer = new MemoryStream(bytes);
-            try
+            await headerTask;
+            if (generation != loadGeneration)
             {
-                buffer.Position = 0;
-                var opened = EdfReader.Open(buffer);
-                Swap(opened, buffer, card?.FileName ?? "запрос.edf");
-                studyVideoUrl = card?.VideoReady == true ? $"api/studies/{Uri.EscapeDataString(id)}/video" : null;
-                await ApplyStudyVideo();
+                incoming.Dispose();
+                return;
             }
-            catch (Exception exception)
+
+            await incoming.WaitAsync(incoming.HeaderNeed());
+            if (generation != loadGeneration)
             {
-                buffer.Dispose();
+                incoming.Dispose();
+                return;
+            }
+
+            var view = incoming.OpenView();
+            hold = new DownloadHold(incoming, view);
+            incoming = null;
+            view.Position = 0;
+            var opened = EdfReader.Open(view);
+            var owned = hold;
+            hold = null;
+            Swap(opened, owned, card?.FileName ?? "запрос.edf");
+            studyVideoUrl = card?.VideoReady == true ? $"api/studies/{Uri.EscapeDataString(id)}/video" : null;
+            await ApplyStudyVideo();
+        }
+        catch (Exception exception)
+        {
+            hold?.Dispose();
+            incoming?.Dispose();
+            hold = null;
+            incoming = null;
+            if (generation == loadGeneration)
                 error = exception.Message;
-            }
         }
         finally
         {
@@ -418,6 +590,8 @@ public partial class Viewer : ComponentBase
             {
                 loading = false;
                 redrawQueued = recording is not null;
+                if (recording is not null)
+                    _ = RefreshShotCount();
             }
         }
     }
@@ -527,7 +701,7 @@ public partial class Viewer : ComponentBase
 
         conclusion = text;
         reportDraft.Conclusion = text;
-        if (string.IsNullOrEmpty(StudyId) || conclusionSent || text.Length == 0)
+        if (string.IsNullOrEmpty(StudyId) || text.Length == 0)
         {
             conclusionOpen = false;
             conclusionMessage = null;
@@ -540,7 +714,6 @@ public partial class Viewer : ComponentBase
         conclusionBusy = false;
         if (fault is null || fault == "closed")
         {
-            conclusionSent = true;
             conclusionOpen = false;
             return;
         }
@@ -743,7 +916,6 @@ public partial class Viewer : ComponentBase
         infoOpen = false;
         conclusion = "";
         conclusionDraft = "";
-        conclusionSent = false;
         conclusionOpen = false;
         conclusionMessage = null;
         if (StudyId is not null)
@@ -783,7 +955,6 @@ public partial class Viewer : ComponentBase
     private async Task OnUv(ChangeEventArgs args)
     {
         uvPerMm = double.Parse(args.Value?.ToString() ?? "7", invariant);
-        gainHeld = true;
         await DrawCore();
     }
 
@@ -797,35 +968,42 @@ public partial class Viewer : ComponentBase
     {
         mmPerSec = double.Parse(args.Value?.ToString() ?? "30", invariant);
         viewStart = Clamp(viewStart);
+        InvalidateCache();
         await DrawCore();
     }
 
     private async Task OnHighPass(ChangeEventArgs args)
     {
         highPass = ParseOptional(args.Value);
+        InvalidateCache();
         await DrawCore();
     }
 
     private async Task OnLowPass(ChangeEventArgs args)
     {
         lowPass = ParseOptional(args.Value);
+        InvalidateCache();
         await DrawCore();
     }
 
-    private async Task OnMontage(ChangeEventArgs args)
+    private void OnMontage(ChangeEventArgs args)
     {
         montage = args.Value?.ToString() is Montage.Longitudinal or Montage.Transverse
             ? args.Value.ToString()!
             : Montage.Monopolar;
         hiddenChannels.Clear();
         ClearMark();
-        await DrawCore();
+        InvalidateCache();
+        // Подсказка про пары вырастает в шапке только на следующей отрисовке и уменьшает бумагу.
+        // Высоту ряда считаем уже по новой бумаге, иначе нижняя строка — поликанал — уходит под обрез.
+        redrawQueued = true;
     }
 
     private async Task OnNotch(ChangeEventArgs args)
     {
         var parsed = ParseOptional(args.Value);
         notchHz = parsed is 50 or 60 ? parsed : null;
+        InvalidateCache();
         await DrawCore();
     }
 
@@ -973,12 +1151,14 @@ public partial class Viewer : ComponentBase
         await InvokeAsync(StateHasChanged);
     }
 
-    private static readonly (string Title, string[] Items)[] LabelGroups =
+    private static readonly string[] Labels =
     [
-        ("", ["Острая волна", "Острая-медленная волна", "Спайк"]),
-        ("Эпи-активность", ["Спайк-медленная волна"]),
-        ("Артефакт", ["Полиспайк", "Полиспайк-медленная волна"]),
-        ("", ["Событие", "Инфо"]),
+        "Острая волна",
+        "Острая-медленная волна",
+        "Спайк",
+        "Спайк-медленная волна",
+        "Полиспайк",
+        "Полиспайк-медленная волна",
     ];
 
     private async Task ToggleRuler()
@@ -1014,9 +1194,17 @@ public partial class Viewer : ComponentBase
 
     private void OpenReport()
     {
+        if (reportOpen || reportPreparing)
+            return;
         if (string.IsNullOrWhiteSpace(reportDraft.PatientName))
             ApplyPassport();
-        reportOpen = true;
+        if (rhythmReady)
+        {
+            reportOpen = true;
+            return;
+        }
+
+        reportPreparing = true;
     }
 
     private void ApplyPassport()
@@ -1141,7 +1329,7 @@ public partial class Viewer : ComponentBase
             markStart = start;
             markEnd = end;
             pendingNote = -1;
-            OpenMenu(args.ClientX, args.ClientY);
+            OpenMenuBeside(start, end, markTopPx, markBottomPx);
             await ShowMark();
             return;
         }
@@ -1189,9 +1377,11 @@ public partial class Viewer : ComponentBase
         pendingNote = notes.FindIndex(note => time >= Math.Min(note.Start, note.End) && time <= Math.Max(note.Start, note.End) && (note.Lead.Length == 0 || note.Lead == lead.Key));
         if (pendingNote >= 0)
         {
-            pendingStart = notes[pendingNote].Start;
-            pendingEnd = notes[pendingNote].End;
-            OpenMenu(args.ClientX, args.ClientY);
+            var note = notes[pendingNote];
+            pendingStart = note.Start;
+            pendingEnd = note.End;
+            var band = Math.Max(1, pitchPx * Math.Max(1, Shown.Count()));
+            OpenMenuBeside(note.Start, note.End, note.Top * band, note.Bottom * band);
             return;
         }
 
@@ -1207,19 +1397,36 @@ public partial class Viewer : ComponentBase
         var row = ChannelAt(args.OffsetY);
         markTopPx = row * pitchPx;
         markBottomPx = markTopPx + pitchPx;
-        OpenMenu(args.ClientX, args.ClientY);
+        OpenMenuBeside(pendingStart.Value, pendingEnd.Value, markTopPx, markBottomPx);
         await ShowMark();
     }
 
-    private void OpenMenu(double x, double y)
+    private void OpenMenuBeside(double start, double end, double y0, double y1)
     {
+        var seconds = Math.Max(0.05, VisibleSeconds);
+        var x0 = (start - viewStart) / seconds * paperWidth;
+        var x1 = (end - viewStart) / seconds * paperWidth;
+        var top = Math.Min(y0, y1);
+        var frameH = Math.Abs(y1 - y0);
+        if (frameH < pitchPx * 0.45)
+        {
+            top = (y0 + y1) / 2 - pitchPx / 2;
+            frameH = pitchPx;
+        }
+
+        menuFrameX = Math.Min(x0, x1);
+        menuFrameY = top;
+        menuFrameW = Math.Max(2, Math.Abs(x1 - x0));
+        menuFrameH = Math.Max(10, frameH);
         labelMenu = true;
-        labelMenuX = x;
-        labelMenuY = y;
+        labelMenuPlaced = false;
+        placeLabelMenu = true;
     }
 
     private string LabelMenuStyle =>
-        $"left:{labelMenuX.ToString("0", invariant)}px;top:{labelMenuY.ToString("0", invariant)}px";
+        labelMenuPlaced
+            ? $"left:{labelMenuX.ToString("0", invariant)}px;top:{labelMenuY.ToString("0", invariant)}px;max-height:{labelMenuMax.ToString("0", invariant)}px;overflow:auto"
+            : "visibility:hidden";
 
     private async Task ChooseLabel(string name)
     {
@@ -1265,6 +1472,18 @@ public partial class Viewer : ComponentBase
 
     private bool ShowWave(PointerEventArgs args)
     {
+        if (IsPoly(LeadAt(args.OffsetY)))
+        {
+            hoverX = args.OffsetX;
+            hoverY = args.OffsetY;
+            var clear = waveTip is not null || crossLeft is not null;
+            waveTip = null;
+            crossChannel = -1;
+            crossLeft = null;
+            crossRight = null;
+            return clear;
+        }
+
         if (Math.Abs(args.OffsetX - hoverX) < 3 && Math.Abs(args.OffsetY - hoverY) < 3)
             return false;
         hoverX = args.OffsetX;
@@ -1354,6 +1573,8 @@ public partial class Viewer : ComponentBase
         var end = Math.Min(recording.RecordedSpanSeconds, time + 1.3);
         if (end - origin < 0.05)
             return null;
+        if (!BytesReady(origin, end - origin))
+            return null;
         var samples = ReadLead(lead, new DisplayFilter(highPass, lowPass, notchHz), origin, end - origin);
         var at = time - origin;
         var wave = WaveAt.Measure(samples, lead.SampleRateHz, at);
@@ -1397,6 +1618,7 @@ public partial class Viewer : ComponentBase
         {
             if (readEnd - readStart >= 1e-6)
             {
+                await EnsureBytes(readStart, readEnd - readStart);
                 var samples = ReadLead(lead, filter, readStart, readEnd - readStart);
                 var from = (int)Math.Round((start - readStart) * rate, MidpointRounding.AwayFromZero);
                 var count = (int)Math.Round((end - start) * rate, MidpointRounding.AwayFromZero);
@@ -1473,11 +1695,6 @@ public partial class Viewer : ComponentBase
             changed = true;
         }
 
-        var gainBefore = uvPerMm;
-        FitGain();
-        if (Math.Abs(gainBefore - uvPerMm) > 0.01)
-            changed = true;
-
         return changed;
     }
 
@@ -1490,6 +1707,7 @@ public partial class Viewer : ComponentBase
         await EnsureStrip(quiet);
         if (AeegReady)
             await PaintAeeg();
+        KickPump();
     }
 
     private async Task FollowView()
@@ -1510,8 +1728,6 @@ public partial class Viewer : ComponentBase
         }
 
         if (shown && !StripNearEdge())
-            return;
-        if (stripLock)
             return;
 
         await EnsureStrip(quiet: shown);
@@ -1540,7 +1756,10 @@ public partial class Viewer : ComponentBase
             return;
 
         stripLock = true;
-        if (!quiet)
+        var announce = false;
+        if (TryStrip(out var origin, out var span))
+            announce = !quiet && StripNeedsWork(origin, span);
+        if (announce)
             await SetBusy(true);
         try
         {
@@ -1559,10 +1778,15 @@ public partial class Viewer : ComponentBase
         catch (JSDisconnectedException)
         {
         }
+        catch (IOException exception)
+        {
+            if (ticket == stripTicket)
+                error = exception.Message;
+        }
         finally
         {
             stripLock = false;
-            if (!quiet)
+            if (announce)
                 await SetBusy(false);
         }
     }
@@ -1589,24 +1813,32 @@ public partial class Viewer : ComponentBase
 
     private async Task DrawStrip(int ticket)
     {
-        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || paperWidth < 40)
+        if (module is null || recording is null || string.IsNullOrEmpty(canvas.Id) || !TryStrip(out var origin, out var span))
             return;
 
-        var filter = new DisplayFilter(highPass, lowPass, notchHz);
-        var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
+        var epoch = cacheEpoch;
+        EnsureGrid();
+        if (chunks.Length == 0 || ticket != stripTicket || epoch != cacheEpoch)
+            return;
+
+        var first = TapeTiles.IndexAt(origin, chunks.Length);
+        var last = TapeTiles.IndexAt(Math.Max(origin, origin + span - 1e-9), chunks.Length);
+        for (var i = first; i <= last; i++)
+        {
+            if (ticket != stripTicket || epoch != cacheEpoch)
+                return;
+            if (chunks[i] is null)
+                await ComputeChunk(i, epoch);
+        }
+
+        if (ticket != stripTicket || epoch != cacheEpoch)
+            return;
+
         var visible = VisibleSeconds;
         var shown = Clamp(viewStart);
-        var behind = playing ? visible * 0.25 : visible;
-        var origin = Math.Max(0, shown - behind);
-        var span = Math.Min(recording.RecordedSpanSeconds - origin, visible * 3);
-        if (span < 0.05)
-            return;
-        var covered = Math.Min(visible, Math.Max(0, recording.RecordedSpanSeconds - shown));
-        if (origin + span < shown + covered)
-            origin = Math.Max(0, shown + covered - span);
-        var columns = Math.Max(paperWidth, (int)Math.Round(paperWidth * span / Math.Max(0.05, visible)));
+        var columns = Math.Max(1, TapeTiles.ColumnAt(origin + span, PixelsPerSecond) - TapeTiles.ColumnAt(origin, PixelsPerSecond));
         var waves = Shown.ToArray();
-        if (waves.Length == 0 || ticket != stripTicket)
+        if (waves.Length == 0)
             return;
 
         var frame = new DrawFrame
@@ -1637,7 +1869,7 @@ public partial class Viewer : ComponentBase
             {
                 if (ticket != stripTicket)
                     return;
-                var channel = RasterLead(waves[i], filter, pad, origin, span, columns);
+                var channel = Stitch(waves[i], origin, span, columns);
                 var poly = IsPoly(waves[i]);
                 await module.InvokeVoidAsync(
                     "draftChannel",
@@ -1688,15 +1920,12 @@ public partial class Viewer : ComponentBase
             return Blank(columns);
 
         var samples = ReadLead(lead, filter, readStart, readEnd - readStart);
-        var from = (int)Math.Round((start - readStart) * rate, MidpointRounding.AwayFromZero);
-        var count = (int)Math.Round(seconds * rate, MidpointRounding.AwayFromZero);
-        from = Math.Clamp(from, 0, samples.Length);
-        count = Math.Clamp(count, 0, samples.Length - from);
-        var expected = Math.Max(count, (int)Math.Round(seconds * rate, MidpointRounding.AwayFromZero));
-        var slice = new double[expected];
-        Array.Fill(slice, double.NaN);
-        if (count > 0)
-            Array.Copy(samples, from, slice, 0, Math.Min(count, expected));
+        var (from, count) = TapeTiles.Slice(readStart, start, seconds, rate, samples.Length);
+        if (count <= 0)
+            return Blank(columns);
+
+        var slice = new double[count];
+        Array.Copy(samples, from, slice, 0, count);
         var raster = TraceRaster.Decimate(slice, columns);
         return new ChannelPayload
         {
@@ -1705,13 +1934,14 @@ public partial class Viewer : ComponentBase
         };
     }
 
-    private void Swap(EdfRecording opened, MemoryStream buffer, string name)
+    private void Swap(EdfRecording opened, IDisposable buffer, string name)
     {
         recording?.Dispose();
         held?.Dispose();
         recording = opened;
         held = buffer;
         fileName = name;
+        InvalidateCache();
         viewStart = 0;
         stripOrigin = -1;
         stripSpan = 0;
@@ -1738,15 +1968,292 @@ public partial class Viewer : ComponentBase
         aeegHover = false;
         aeegPainted = "";
         aeegNote = null;
-        gainHeld = false;
-        cachedReach = -1;
         uvPerMm = 7;
         montage = Montage.Monopolar;
         ClearMark();
         notes.Clear();
         labelMenu = false;
         waveTip = null;
+        shotsOpen = false;
+        shotIds.Clear();
+        shotListEpoch++;
+        shotIndex = 0;
+        shotNote = null;
+        _ = DropShotUrl();
+        if (buffer is DownloadHold download && !download.File.Complete)
+        {
+            probeMarks = [];
+            protocolProbes = [];
+            DropRhythm();
+            _ = FinishIncoming(download, loadGeneration);
+        }
+        else
+        {
+            ReadProbeMarks();
+            BeginRhythm();
+        }
+    }
+
+    private async Task FinishIncoming(DownloadHold download, int generation)
+    {
+        try
+        {
+            await download.File.WaitAsync(download.File.Length);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (generation != loadGeneration || !ReferenceEquals(held, download) || recording is null)
+            return;
+
         ReadProbeMarks();
+        BeginRhythm();
+        if (Leads.Any(IsPoly))
+            await DrawCore(quiet: true);
+        try
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void InvalidateCache()
+    {
+        cacheEpoch++;
+        chunks = [];
+        stripOrigin = -1;
+        stripSpan = 0;
+    }
+
+    private void EnsureGrid()
+    {
+        if (recording is null)
+        {
+            chunks = [];
+            return;
+        }
+
+        var count = TapeTiles.Count(recording.RecordedSpanSeconds);
+        if (chunks.Length != count)
+            chunks = new WaveChunk?[count];
+    }
+
+    private bool TryStrip(out double origin, out double span)
+    {
+        origin = 0;
+        span = 0;
+        if (recording is null || paperWidth < 40)
+            return false;
+
+        var visible = VisibleSeconds;
+        var shown = Clamp(viewStart);
+        var behind = playing ? visible * 0.25 : visible;
+        origin = Math.Max(0, shown - behind);
+        span = Math.Min(recording.RecordedSpanSeconds - origin, visible * 3);
+        if (span < 0.05)
+            return false;
+
+        var covered = Math.Min(visible, Math.Max(0, recording.RecordedSpanSeconds - shown));
+        if (origin + span < shown + covered)
+            origin = Math.Max(0, shown + covered - span);
+        return span >= 0.05;
+    }
+
+    private bool StripNeedsWork(double origin, double span)
+    {
+        EnsureGrid();
+        if (chunks.Length == 0)
+            return false;
+
+        var first = TapeTiles.IndexAt(origin, chunks.Length);
+        var last = TapeTiles.IndexAt(Math.Max(origin, origin + span - 1e-9), chunks.Length);
+        for (var i = first; i <= last; i++)
+        {
+            if (chunks[i] is null)
+                return true;
+        }
+
+        return false;
+    }
+
+    private async Task EnsureBytes(double start, double seconds)
+    {
+        if (held is not DownloadHold download || recording is null)
+            return;
+
+        var (from, to) = recording.ByteWindow(Math.Max(0, start), Math.Max(0, seconds));
+        download.File.Want(from, to);
+        await download.File.WaitSpanAsync(from, to);
+    }
+
+    private bool BytesReady(double start, double seconds)
+    {
+        if (held is not DownloadHold download || recording is null)
+            return true;
+
+        var (from, to) = recording.ByteWindow(Math.Max(0, start), Math.Max(0, seconds));
+        return download.File.Covers(from, to);
+    }
+
+    private async Task ComputeChunk(int index, int epoch)
+    {
+        if (epoch != cacheEpoch || recording is null)
+            return;
+
+        EnsureGrid();
+        if ((uint)index >= (uint)chunks.Length || chunks[index] is not null)
+            return;
+
+        var total = recording.RecordedSpanSeconds;
+        var (origin, span) = TapeTiles.Bounds(index, total);
+        if (span <= 0)
+            return;
+
+        var filter = new DisplayFilter(highPass, lowPass, notchHz);
+        var pad = DisplayFilterEngine.RecommendedPadSeconds(filter);
+        var readStart = Math.Max(0, origin - pad);
+        var readEnd = Math.Min(total, origin + span + pad);
+        await EnsureBytes(readStart, Math.Max(0, readEnd - readStart));
+        if (epoch != cacheEpoch || recording is null || (uint)index >= (uint)chunks.Length || chunks[index] is not null)
+            return;
+
+        var columns = TapeTiles.Columns(origin, span, PixelsPerSecond);
+        var leads = Leads.ToArray();
+        var stored = new Dictionary<string, ChannelPayload>(leads.Length, StringComparer.Ordinal);
+        foreach (var lead in leads)
+        {
+            if (epoch != cacheEpoch)
+                return;
+            stored[lead.Key] = RasterLead(lead, filter, pad, origin, span, columns);
+            await Breathe();
+        }
+
+        if (epoch != cacheEpoch || (uint)index >= (uint)chunks.Length)
+            return;
+
+        chunks[index] = new WaveChunk
+        {
+            Origin = origin,
+            Span = span,
+            Leads = stored,
+        };
+    }
+
+    private ChannelPayload Stitch(TraceLead lead, double origin, double span, int columns)
+    {
+        var lower = new double?[columns];
+        var upper = new double?[columns];
+        if (chunks.Length == 0)
+            return new ChannelPayload { Lower = lower, Upper = upper };
+
+        var px = PixelsPerSecond;
+        var dest0 = TapeTiles.ColumnAt(origin, px);
+        var first = TapeTiles.IndexAt(origin, chunks.Length);
+        var last = TapeTiles.IndexAt(Math.Max(origin, origin + span - 1e-9), chunks.Length);
+        for (var i = first; i <= last; i++)
+        {
+            var chunk = chunks[i];
+            if (chunk is null || !chunk.Leads.TryGetValue(lead.Key, out var part))
+                continue;
+            CopyColumns(lower, upper, part, TapeTiles.ColumnAt(chunk.Origin, px) - dest0);
+        }
+
+        return new ChannelPayload { Lower = lower, Upper = upper };
+    }
+
+    private static void CopyColumns(double?[] lower, double?[] upper, ChannelPayload part, int dest)
+    {
+        var src = 0;
+        var dst = dest;
+        if (dst < 0)
+        {
+            src = -dst;
+            dst = 0;
+        }
+
+        var count = Math.Min(part.Lower.Length - src, lower.Length - dst);
+        if (count <= 0 || src >= part.Lower.Length || src >= part.Upper.Length)
+            return;
+
+        Array.Copy(part.Lower, src, lower, dst, count);
+        Array.Copy(part.Upper, src, upper, dst, count);
+    }
+
+    private void KickPump()
+    {
+        if (cachePumping || recording is null)
+            return;
+        cachePumping = true;
+        _ = Pump();
+    }
+
+    private async Task Pump()
+    {
+        var failed = false;
+        try
+        {
+            while (recording is not null)
+            {
+                var epoch = cacheEpoch;
+                EnsureGrid();
+                if (chunks.Length == 0)
+                    return;
+
+                var ready = new bool[chunks.Length];
+                for (var i = 0; i < chunks.Length; i++)
+                    ready[i] = chunks[i] is not null;
+
+                var next = TapeTiles.NextMissing(ready, TapeTiles.IndexAt(viewStart, ready.Length));
+                if (next < 0)
+                    return;
+
+                while (stripLock && epoch == cacheEpoch)
+                    await Task.Delay(15);
+                if (recording is null)
+                    return;
+                if (epoch != cacheEpoch)
+                    continue;
+
+                stripLock = true;
+                try
+                {
+                    await ComputeChunk(next, epoch);
+                }
+                catch (IOException)
+                {
+                    failed = true;
+                    return;
+                }
+                finally
+                {
+                    stripLock = false;
+                }
+
+                await Task.Delay(1);
+            }
+        }
+        finally
+        {
+            cachePumping = false;
+            if (!failed && recording is not null && HasGap())
+                KickPump();
+        }
+    }
+
+    private bool HasGap()
+    {
+        EnsureGrid();
+        for (var i = 0; i < chunks.Length; i++)
+        {
+            if (chunks[i] is null)
+                return true;
+        }
+
+        return false;
     }
 
     private double[] ReadLead(TraceLead lead, DisplayFilter filter, double start, double seconds)
@@ -2071,66 +2578,288 @@ public partial class Viewer : ComponentBase
 
     private async Task DownloadTrace()
     {
+        var bytes = await PrepareTrace();
+        if (bytes is null || module is null)
+            return;
+        await module.InvokeVoidAsync("downloadFile", "Лента ЭЭГ.pdf", bytes);
+        printOpen = false;
+    }
+
+    private async Task PrintTrace()
+    {
+        if (printPreparing || module is null)
+            return;
+
+        printPreparing = true;
+        toastClosed.Remove("prep\n" + PrintPrepNote);
+        printPrep = PrintPrepNote;
+        try
+        {
+            await Task.Yield();
+            var bytes = await PrepareTrace();
+            if (bytes is null)
+                return;
+            await module.InvokeVoidAsync("printPdf", bytes);
+        }
+        finally
+        {
+            printPrep = null;
+            printPreparing = false;
+        }
+    }
+
+    private void ShowShotToast(string text)
+    {
+        toastClosed.Remove("shot\n" + text);
+        shotNote = text;
+    }
+
+    private async Task SaveShot()
+    {
+        if (shotSaving)
+            return;
+
+        shotSaving = true;
+        var token = ++shotNoteToken;
+        ShowShotToast(ShotSavingNote);
+        try
+        {
+            await Task.Yield();
+            if (string.IsNullOrEmpty(StudyId))
+            {
+                ShowShotToast("Снимок хранится на исследовании. Этот файл открыт с диска.");
+                return;
+            }
+
+            var bytes = await PrepareTrace();
+            if (token != shotNoteToken)
+                return;
+            if (bytes is null)
+            {
+                shotNote = null;
+                return;
+            }
+
+            var saved = await Door.SaveShot(StudyId, bytes);
+            if (token != shotNoteToken)
+                return;
+            if (saved is null)
+            {
+                ShowShotToast("Не удалось сохранить снимок.");
+                return;
+            }
+
+            ShowShotToast(ShotSavedNote);
+            shotListEpoch++;
+            if (!shotIds.Contains(saved))
+                shotIds.Add(saved);
+            _ = HideShotNote(token);
+        }
+        finally
+        {
+            shotSaving = false;
+        }
+    }
+
+    private async Task HideShotNote(int token)
+    {
+        await Task.Delay(3000);
+        if (token != shotNoteToken || shotNote != ShotSavedNote)
+            return;
+        shotNote = null;
+        try
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task RefreshShotCount()
+    {
+        var epoch = shotListEpoch;
+        var id = StudyId;
+        if (string.IsNullOrEmpty(id))
+            return;
+        var ids = await Door.ListShots(id);
+        if (ids is null || epoch != shotListEpoch || id != StudyId)
+            return;
+        shotIds.Clear();
+        shotIds.AddRange(ids);
+        try
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task OpenShots()
+    {
+        shotListEpoch++;
+        shotNote = null;
+        if (string.IsNullOrEmpty(StudyId))
+        {
+            shotNote = "Снимки лежат на исследовании. Этот файл открыт с диска.";
+            return;
+        }
+
+        var ids = await Door.ListShots(StudyId);
+        if (ids is null)
+        {
+            shotNote = "Снимки не открылись.";
+            return;
+        }
+
+        shotIds.Clear();
+        shotIds.AddRange(ids);
+        shotsOpen = true;
+        if (shotIds.Count == 0)
+        {
+            await DropShotUrl();
+            return;
+        }
+
+        await ShowShot(0);
+    }
+
+    private async Task ShowShot(int index)
+    {
+        if (shotIds.Count == 0 || module is null || string.IsNullOrEmpty(StudyId))
+        {
+            await DropShotUrl();
+            return;
+        }
+
+        shotIndex = Math.Clamp(index, 0, shotIds.Count - 1);
+        var bytes = await Door.ReadShot(StudyId, shotIds[shotIndex]);
+        if (bytes is null)
+        {
+            shotNote = "Снимок не открылся.";
+            await DropShotUrl();
+            return;
+        }
+
+        await DropShotUrl();
+        shotUrl = await module.InvokeAsync<string>("blobUrl", bytes, "application/pdf");
+    }
+
+    private async Task DeleteShot()
+    {
+        if (shotBusy || shotIds.Count == 0 || string.IsNullOrEmpty(StudyId))
+            return;
+        shotListEpoch++;
+        shotBusy = true;
+        var id = shotIds[shotIndex];
+        var gone = await Door.DeleteShot(StudyId, id);
+        shotBusy = false;
+        if (!gone)
+        {
+            shotNote = "Не удалось удалить снимок.";
+            return;
+        }
+
+        shotIds.RemoveAt(shotIndex);
+        if (shotIds.Count == 0)
+        {
+            await DropShotUrl();
+            return;
+        }
+
+        await ShowShot(Math.Min(shotIndex, shotIds.Count - 1));
+    }
+
+    private async Task CloseShots()
+    {
+        shotsOpen = false;
+        await DropShotUrl();
+    }
+
+    private async Task DropShotUrl()
+    {
+        if (shotUrl is null)
+            return;
+        var url = shotUrl;
+        shotUrl = null;
+        if (module is not null)
+            await module.InvokeVoidAsync("revokeUrl", url);
+    }
+
+    private async Task<byte[]?> PrepareTrace()
+    {
         printError = null;
         if (module is null || !TryPrintSpan(out var start, out var seconds) || !PrintFits)
-            return;
+        {
+            printError = PrintNote;
+            return null;
+        }
 
         var waves = Shown.ToArray();
         if (waves.Length == 0)
-            return;
+        {
+            printError = "Нечего печатать.";
+            return null;
+        }
 
         await SetBusy(true);
         await module.InvokeVoidAsync("breathe");
         try
         {
-            var filter = new DisplayFilter(highPass, lowPass, notchHz);
-            var strips = waves.Select(lead => new TraceStrip
-            {
-                Label = LeadTitle(lead),
-                SampleRateHz = lead.SampleRateHz,
-                Samples = ReadLead(lead, filter, start, seconds),
-                UnitsPerMm = IsPoly(lead) ? PolyUnits(lead) : null,
-                Clip = IsPoly(lead),
-            }).ToArray();
-            var patient = studyClientName?.Trim() ?? "";
-            var passport = PatientPassport.Line(studySex, studyAgeYears, studyAgeMonths);
-            if (passport.Length > 0)
-                patient = patient.Length == 0 ? passport : patient + ", " + passport;
-            var rate = waves[0].SampleRateHz;
-            var printSpeed = ScreenCrop ? mmPerSec : TracePdf.FitMmPerSec(printLandscape, seconds, mmPerSec);
-            var exam = $"{printSpeed.ToString("0.##", russian)} мм/с · {uvPerMm.ToString("0.##", russian)} мкВ/мм · {rate.ToString("0.##", russian)} Гц · ФВЧ {FilterText(highPass)} · ФНЧ {FilterText(lowPass)} · режектор {FilterText(notchHz)}";
-            var bytes = TracePdf.Create(
-                printLandscape,
-                patient,
-                exam,
-                start,
-                printSpeed,
-                uvPerMm,
-                CaliperUv,
-                strips,
-                protocolProbes,
-                NotePayloads(waves).Select(note => new TraceNote
-                {
-                    Start = note.Start,
-                    End = note.End,
-                    Channel = note.Channel,
-                    Name = note.Name,
-                    Circle = note.Circle,
-                    Amplitude = note.Amplitude,
-                    Top = note.Top,
-                    Bottom = note.Bottom,
-                }).ToArray());
-            await module.InvokeVoidAsync("downloadFile", "Лента ЭЭГ.pdf", bytes);
-            printOpen = false;
+            await EnsureBytes(start, seconds);
+            return TraceBytes(start, seconds, waves);
         }
         catch (Exception)
         {
             printError = "PDF не собрался.";
+            return null;
         }
         finally
         {
             await SetBusy(false);
         }
+    }
+
+    private byte[] TraceBytes(double start, double seconds, TraceLead[] waves)
+    {
+        var filter = new DisplayFilter(highPass, lowPass, notchHz);
+        var strips = waves.Select(lead => new TraceStrip
+        {
+            Label = LeadTitle(lead),
+            SampleRateHz = lead.SampleRateHz,
+            Samples = ReadLead(lead, filter, start, seconds),
+            UnitsPerMm = IsPoly(lead) ? PolyUnits(lead) : null,
+            Clip = IsPoly(lead),
+        }).ToArray();
+        var patient = studyClientName?.Trim() ?? "";
+        var passport = PatientPassport.Line(studySex, studyAgeYears, studyAgeMonths);
+        if (passport.Length > 0)
+            patient = patient.Length == 0 ? passport : patient + ", " + passport;
+        var rate = waves[0].SampleRateHz;
+        var printSpeed = ScreenCrop ? mmPerSec : TracePdf.FitMmPerSec(printLandscape, seconds, mmPerSec);
+        var exam = $"{printSpeed.ToString("0.##", russian)} мм/с · {uvPerMm.ToString("0.##", russian)} мкВ/мм · {rate.ToString("0.##", russian)} Гц · ФВЧ {FilterText(highPass)} · ФНЧ {FilterText(lowPass)} · режектор {FilterText(notchHz)}";
+        return TracePdf.Create(
+            printLandscape,
+            patient,
+            exam,
+            start,
+            printSpeed,
+            uvPerMm,
+            CaliperUv,
+            strips,
+            protocolProbes,
+            NotePayloads(waves).Select(note => new TraceNote
+            {
+                Start = note.Start,
+                End = note.End,
+                Channel = note.Channel,
+                Name = note.Name,
+                Circle = note.Circle,
+                Amplitude = note.Amplitude,
+                Top = note.Top,
+                Bottom = note.Bottom,
+            }).ToArray());
     }
 
     private string FilterText(double? hz) => hz is null ? "выкл" : hz.Value.ToString("0.##", russian) + " Гц";
@@ -2167,12 +2896,53 @@ public partial class Viewer : ComponentBase
 
     private ProtocolProbe[] protocolProbes = [];
 
+    private int rhythmGeneration;
+    private bool rhythmReady;
+    private Task<IReadOnlyList<ProbeRhythm>>? rhythmTask;
+    private IReadOnlyList<ProbeRhythm> rhythmRows = [];
+
+    private void DropRhythm()
+    {
+        rhythmGeneration++;
+        rhythmTask = null;
+        rhythmReady = false;
+        rhythmRows = [];
+        reportPreparing = false;
+    }
+
+    private void BeginRhythm()
+    {
+        var generation = ++rhythmGeneration;
+        rhythmTask = null;
+        rhythmReady = false;
+        rhythmRows = [];
+        reportPreparing = false;
+        var task = MeasureRhythm(generation);
+        rhythmTask = task;
+        _ = WatchRhythm(task, generation);
+    }
+
+    private async Task WatchRhythm(Task<IReadOnlyList<ProbeRhythm>> task, int generation)
+    {
+        var rows = await task;
+        if (generation != rhythmGeneration)
+            return;
+        rhythmRows = rows;
+        rhythmReady = true;
+        if (!reportPreparing)
+            return;
+        reportPreparing = false;
+        reportOpen = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
     private void ReadProbeMarks()
     {
         if (recording is null)
         {
             probeMarks = [];
             protocolProbes = [];
+            DropRhythm();
             return;
         }
 
@@ -2189,6 +2959,55 @@ public partial class Viewer : ComponentBase
         protocolProbes = probeMarks
             .Select(item => new ProtocolProbe(item.Name, item.Start, item.Seconds))
             .ToArray();
+    }
+
+    private async Task<IReadOnlyList<ProbeRhythm>> MeasureRhythm(int generation)
+    {
+        await Task.Delay(1);
+        if (generation != rhythmGeneration)
+            return [];
+
+        var source = recording;
+        if (source is null || probeMarks.Length == 0)
+            return [];
+
+        var marks = probeMarks;
+        var channels = new List<(int Index, double Rate, double Scale, RhythmRegion Region, RhythmSide Side)>();
+        foreach (var signal in source.Signals)
+        {
+            if (signal.IsAnnotation || signal.SampleRateHz is not double rate || rate <= 0)
+                continue;
+            if (!RhythmMap.TryPlace(signal.Label, out var region, out var side))
+                continue;
+            if (PolyVoltage.MicrovoltsPerUnit(signal.Dimension) is not double scale)
+                continue;
+            channels.Add((signal.Index, rate, scale, region, side));
+        }
+
+        var rows = new List<ProbeRhythm>(marks.Length);
+        var slice = Environment.TickCount64;
+        foreach (var probe in marks)
+        {
+            var leads = new List<RhythmLead>();
+            foreach (var channel in channels)
+            {
+                if (generation != rhythmGeneration)
+                    return [];
+                var samples = source.ReadPhysical(channel.Index, probe.Start, probe.Seconds).Samples;
+                PolyVoltage.ToMicrovolts(samples, channel.Scale);
+                var powers = RhythmSpectrum.Measure(samples, channel.Rate);
+                if (powers is BandPowers measured)
+                    leads.Add(new RhythmLead(channel.Region, channel.Side, measured));
+                if (Environment.TickCount64 - slice < 40)
+                    continue;
+                await Task.Delay(1);
+                slice = Environment.TickCount64;
+            }
+
+            rows.Add(RhythmTables.Compose(probe.Name, leads));
+        }
+
+        return rows;
     }
 
     private sealed class ProbeSpan
@@ -2264,6 +3083,13 @@ public partial class Viewer : ComponentBase
         public double Bottom { get; set; }
     }
 
+    private sealed class WaveChunk
+    {
+        public double Origin { get; set; }
+        public double Span { get; set; }
+        public Dictionary<string, ChannelPayload> Leads { get; set; } = new(StringComparer.Ordinal);
+    }
+
     private sealed class ChannelPayload
     {
         public double?[] Lower { get; set; } = [];
@@ -2271,50 +3097,6 @@ public partial class Viewer : ComponentBase
     }
 
     private static bool IsPoly(TraceLead lead) => PolyLead.IsNamed(lead.Label);
-
-    private void FitGain()
-    {
-        if (gainHeld || recording is null)
-            return;
-        if (cachedReach < 0)
-            cachedReach = MeasureReach();
-        if (cachedReach <= 0)
-            return;
-
-        var halfMm = Math.Max(8, pitchPx) / 2 / PixelsPerMillimetre;
-        uvPerMm = GainFit.Pick(cachedReach, halfMm, Sensitivities);
-    }
-
-    private double MeasureReach()
-    {
-        var span = recording!.RecordedSpanSeconds;
-        if (span <= 0)
-            return 0;
-
-        var starts = new[] { 0d, span * 0.5, Math.Max(0, span - 10) };
-        var reaches = new List<double>();
-        foreach (var signal in Waves)
-        {
-            if (PolyLead.IsNamed(signal.Label) || signal.SampleRateHz is not > 0)
-                continue;
-            foreach (var start in starts)
-            {
-                var seconds = Math.Min(10, span - start);
-                if (seconds < 0.5)
-                    continue;
-                var samples = recording.ReadPhysical(signal.Index, start, seconds).Samples;
-                var reach = GainFit.Percentile(samples, 0.95, 10);
-                if (reach > 0)
-                    reaches.Add(reach);
-            }
-        }
-
-        if (reaches.Count == 0)
-            return 0;
-
-        reaches.Sort();
-        return reaches[reaches.Count / 2];
-    }
 
     private string LeadTitle(TraceLead lead)
     {
@@ -2329,7 +3111,7 @@ public partial class Viewer : ComponentBase
             return null;
 
         var seconds = Math.Clamp(Math.Max(VisibleSeconds, 15), 0, Math.Max(0, recording.RecordedSpanSeconds - viewStart));
-        if (seconds < 2)
+        if (seconds < 2 || !BytesReady(viewStart, seconds))
             return null;
 
         var samples = recording.ReadPhysical(lead.Grid1, viewStart, seconds).Samples;
@@ -2365,7 +3147,10 @@ public partial class Viewer : ComponentBase
     {
         if (!polySwing.TryGetValue(lead.Key, out var swing))
         {
-            swing = MeasurePolySwing(lead);
+            var measured = MeasurePolySwing(lead);
+            if (measured < 0)
+                return FitOf(lead);
+            swing = measured;
             polySwing[lead.Key] = swing;
         }
 
@@ -2389,6 +3174,8 @@ public partial class Viewer : ComponentBase
         seconds = Math.Min(seconds, span - start);
         if (seconds < 0.5)
             return 0;
+        if (!BytesReady(start, seconds))
+            return -1;
 
         var samples = recording.ReadPhysical(lead.Grid1, start, seconds).Samples;
         PolyVoltage.ToMicrovolts(samples, VoltageFactor(lead));
@@ -2535,6 +3322,8 @@ public partial class Viewer : ComponentBase
         {
             await SetBusy(true);
             await LetPaint();
+            if (held is DownloadHold download)
+                await download.File.WaitAsync(download.File.Length);
             var list = new List<AeegSeries>();
             foreach (var signal in source.Signals)
             {
@@ -2684,5 +3473,12 @@ public partial class Viewer : ComponentBase
     {
         public double[] Lower { get; set; } = [];
         public double[] Upper { get; set; } = [];
+    }
+
+    private sealed class LabelSpot
+    {
+        public double Left { get; set; }
+        public double Top { get; set; }
+        public double MaxHeight { get; set; }
     }
 }

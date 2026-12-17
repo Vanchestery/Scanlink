@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Fonts\PTSans-Regular.ttf" />
+    <EmbeddedResource Include="Fonts\NotoSans-Greek.ttf" />
   </ItemGroup>
 
   <ItemGroup>

@@ -97,6 +97,17 @@ public sealed class PracticeDoor
 
     public DoorAccount? Named(string login) => store.Named(login);
 
+    public DoctorDeskLine DoctorDesk(string login) => store.DeskFor(login);
+
+    public bool SaveDoctorProfile(string login, string name, string institution, string? logo, DateTimeOffset now) =>
+        store.SaveDoctorFile(login, name, institution, logo, now);
+
+    public string? CreateDoctorTemplate(string login, string name, string conclusion, DateTimeOffset now) =>
+        store.CreateTemplate(login, name, conclusion, now);
+
+    public string? UpdateDoctorTemplate(string login, string name, string conclusion, DateTimeOffset now) =>
+        store.UpdateTemplate(login, name, conclusion, now);
+
     public IReadOnlyList<StudyCard> Studies(string login, DoorRole role)
     {
         if (role == DoorRole.Doctor)
@@ -118,10 +129,77 @@ public sealed class PracticeDoor
     public (Stream Stream, string FileName)? OpenStudy(string id, string login, DoorRole role) =>
         studies.Open(id, login, role);
 
+    public IReadOnlyList<string>? Shots(string id, string login, DoorRole role) => studies.Shots(id, login, role);
+
+    public (StudyFault Fault, string ShotId) AddShot(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf) =>
+        studies.AddShot(id, login, role, pdf);
+
+    public (Stream Stream, string ShotId)? OpenShot(string id, string shotId, string login, DoorRole role) =>
+        studies.OpenShot(id, shotId, login, role);
+
+    public StudyFault RemoveShot(string id, string shotId, string login, DoorRole role) =>
+        studies.RemoveShot(id, shotId, login, role);
+
+    public StudyFault SaveProtocol(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf) =>
+        studies.SaveProtocol(id, login, role, pdf);
+
+    public (Stream Stream, string FileName)? OpenProtocol(string id, string login, DoorRole role) =>
+        studies.OpenProtocol(id, login, role);
+
+    public StudyFault SaveSigned(string id, string login, DoorRole role, ReadOnlySpan<byte> pdf) =>
+        studies.SaveSigned(id, login, role, pdf);
+
+    public StudyFault ReleaseConclusion(string id, string login, DoorRole role)
+    {
+        if (role != DoorRole.Doctor)
+            return studies.ReleaseConclusion(id, login, role);
+
+        Measure(id);
+        var facts = studies.Facts(id);
+        int? charge = null;
+        if (facts is not null && facts.SenderName.Length > 0 && facts.ChargedRubles is null)
+        {
+            charge = facts.AgreedRubles ?? (facts.Minutes is int minutes ? store.PriceFor(facts.Owner, minutes) : null);
+            if (charge is null)
+                return StudyFault.Price;
+        }
+
+        return studies.ReleaseConclusion(id, login, role, charge);
+    }
+
+    public StudyFault ReleaseUnsigned(string id, string login, DoorRole role)
+    {
+        if (role != DoorRole.Doctor)
+            return studies.ReleaseUnsigned(id, login, role);
+
+        Measure(id);
+        var facts = studies.Facts(id);
+        int? charge = null;
+        if (facts is not null && facts.SenderName.Length > 0 && facts.ChargedRubles is null)
+        {
+            charge = facts.AgreedRubles ?? (facts.Minutes is int minutes ? store.PriceFor(facts.Owner, minutes) : null);
+            if (charge is null)
+                return StudyFault.Price;
+        }
+
+        return studies.ReleaseUnsigned(id, login, role, charge);
+    }
+
+    public (Stream Stream, string FileName)? OpenConclusion(string id, string login, DoorRole role) =>
+        studies.OpenConclusion(id, login, role);
+
     public StudyFault StartVideo(string id, string login, DoorRole role, string fileName, long total) =>
         role is DoorRole.Client or DoorRole.Sender ? studies.StartVideo(id, login, role, fileName, total) : StudyFault.Missing;
 
     public VideoProgress? Video(string id, string login, DoorRole role) => studies.Video(id, login, role);
+
+    public void RememberTelegram(string id, long? message)
+    {
+        if (message is long value)
+            studies.RememberTelegram(id, value);
+    }
+
+    public IReadOnlyList<long> TakeTelegram(string id) => studies.TakeTelegram(id);
 
     public (StudyFault Fault, VideoProgress Progress) AppendVideo(string id, string login, DoorRole role, long offset, ReadOnlySpan<byte> chunk) =>
         role is DoorRole.Client or DoorRole.Sender ? studies.AppendVideo(id, login, role, offset, chunk) : (StudyFault.Missing, default);
@@ -231,8 +309,12 @@ public sealed class PracticeDoor
             return StudyFault.Missing;
         if (rubles > debt)
             return StudyFault.Amount;
-        return store.AddPayment(login, rubles, now) ? StudyFault.None : StudyFault.Missing;
+        return store.AddPayment(login, rubles, debt.Value - rubles, now) ? StudyFault.None : StudyFault.Missing;
     }
+
+    public IReadOnlyList<PaymentNotice> FreshPayments(string login) => store.UnseenPayments(login);
+
+    public bool MarkPaymentSeen(string login, int index) => store.MarkPaymentSeen(login, index);
 
     private void Measure(string id)
     {

@@ -136,6 +136,7 @@ html, body {
 }
 
 .nav button {
+    position: relative;
     text-align: left;
     border: 0;
     background: transparent;
@@ -246,6 +247,33 @@ html, body {
     flex: none;
 }
 
+.tool.shots {
+    position: relative;
+}
+
+.shot-count {
+    position: absolute;
+    top: -7px;
+    right: -4px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    box-sizing: border-box;
+    border-radius: 8px;
+    background: var(--forest);
+    color: #f6f3ec;
+    font-size: 11px;
+    line-height: 16px;
+    text-align: center;
+    pointer-events: none;
+}
+
+.app > header .button.ghost.tool.on {
+    background: #f4ddd0;
+    border-color: var(--forest);
+    color: var(--forest);
+}
+
 .tool-group {
     display: inline-flex;
     align-items: center;
@@ -272,6 +300,10 @@ html, body {
     align-items: center;
     gap: 8px;
     min-height: 32px;
+}
+
+.row.tools {
+    flex-wrap: wrap;
 }
 
 .controls {
@@ -315,6 +347,11 @@ html, body {
     border-radius: 8px;
     padding: 4px 10px;
     cursor: pointer;
+}
+
+a.button {
+    display: inline-block;
+    text-decoration: none;
 }
 
 .button.ghost {
@@ -409,18 +446,21 @@ html, body {
     margin-top: 16px;
 }
 
-.client-page .age-fields {
+.client-page .age-fields,
+.pane form .age-fields {
     display: flex;
     gap: 20px;
     align-items: flex-end;
 }
 
-.client-page .age-fields label {
+.client-page .age-fields label,
+.pane form .age-fields label {
     display: block;
     margin: 12px 0 8px;
 }
 
-.client-page .age-fields input {
+.client-page .age-fields input,
+.pane form .age-fields input {
     width: 4.5em;
 }
 
@@ -428,7 +468,8 @@ html, body {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 8px 16px;
     margin-bottom: 16px;
 }
 
@@ -437,7 +478,13 @@ html, body {
     margin: 0;
 }
 
+.org-title h1 {
+    min-width: 0;
+    overflow-wrap: break-word;
+}
+
 .org-title p {
+    flex: none;
     font-weight: 600;
 }
 
@@ -450,6 +497,10 @@ html, body {
 .name-fields label {
     display: block;
     margin: 12px 0 8px;
+}
+
+.report-grid .name-fields {
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .study-facts {
@@ -551,7 +602,8 @@ html, body {
     accent-color: var(--forest);
 }
 
-.client-page form > .button.file {
+.client-page form > .button.file,
+.pane form > .button.file {
     display: inline-block;
     margin: 10px 0 4px;
 }
@@ -568,17 +620,53 @@ html, body {
 
 .request-filters {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+    flex-direction: column;
+    gap: 8px;
     margin-top: 12px;
 }
 
+.filter-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+.filter-name {
+    min-width: 4.2rem;
+    color: #667085;
+    font-size: 13px;
+}
+
+.study-facts .status-sent {
+    color: #1d6b52;
+    font-weight: 650;
+}
+
+.study-facts .status-unsigned {
+    color: #c2410c;
+    font-weight: 650;
+}
+
+.request-actions label.button.file {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    width: fit-content;
+}
+
+.request-actions label.button.file svg {
+    width: 14px;
+    height: 14px;
+}
+
 .request-filters button {
+    position: relative;
     border: 1px solid #c5d0dc;
     background: #f4f7fb;
     color: #1c2834;
     border-radius: 4px;
-    padding: 4px 10px;
+    padding: 4px 18px 4px 10px;
     font: inherit;
     cursor: pointer;
 }
@@ -587,6 +675,29 @@ html, body {
     background: #e5f3ee;
     border-color: #b7d7cb;
     color: #1d6b52;
+}
+
+.request-filters .tally,
+.nav .tally {
+    position: absolute;
+    top: 1px;
+    right: 4px;
+    font-size: 10px;
+    line-height: 1;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    pointer-events: none;
+}
+
+.request-filters button.on .tally {
+    color: #1d6b52;
+}
+
+.nav .tally {
+    top: 4px;
+    right: 2px;
+    color: var(--forest);
 }
 
 .requests {
@@ -726,6 +837,37 @@ html, body {
 .reply-form .hint,
 .reply-form .error,
 .pane > .hint {
+    margin: 0;
+}
+
+.corner-card {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 22;
+    width: max-content;
+    max-width: min(24rem, calc(100vw - 32px));
+    margin: 0;
+    padding: 14px;
+    background: #f7f9fb;
+    border: 1px solid #d5dde6;
+    border-radius: 8px;
+    box-shadow: 0 12px 32px rgba(28, 36, 48, 0.16);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    box-sizing: border-box;
+}
+
+.corner-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+}
+
+.corner-card p {
     margin: 0;
 }
 
@@ -1202,6 +1344,69 @@ select {
     flex-direction: column;
     position: relative;
     background: #f3edd6;
+}
+
+.tape-toast {
+    position: absolute;
+    left: 50%;
+    top: 10px;
+    z-index: 8;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    width: max-content;
+    max-width: min(640px, calc(100% - 24px));
+    pointer-events: none;
+}
+
+.tape-toast p {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: max-content;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 7px 8px 7px 12px;
+    border-radius: 8px;
+    background: rgba(255, 252, 247, 0.94);
+    border: 1px solid #d8d2c6;
+    color: #3d4a5c;
+    font-size: 13px;
+    line-height: 1.35;
+    box-shadow: 0 6px 16px rgba(28, 36, 48, 0.12);
+    pointer-events: auto;
+}
+
+.tape-toast p span {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.tape-toast .report-x {
+    flex: none;
+    margin: 0;
+    padding: 0;
+    font-size: 18px;
+}
+
+.tape-toast p.bad {
+    border-color: #e7c4c4;
+    color: #8a2b2b;
+}
+
+.tape-toast p.ok {
+    border-color: #b7d7c3;
+    color: #1d6b3a;
+}
+
+.tape-toast .toast-check {
+    flex: none;
+    color: #1f8a45;
+    font-weight: 700;
+    line-height: 1.35;
 }
 
 .conclusion-layer {
@@ -1699,6 +1904,99 @@ canvas.ruler, canvas.aeeg {
     width: min(32rem, 100%);
 }
 
+.report-layer.offer-layer {
+    z-index: 30;
+    align-items: center;
+    background: rgba(28, 36, 48, 0.45);
+}
+
+.report-layer.shot-layer {
+    padding: 8px;
+    align-items: stretch;
+    justify-content: stretch;
+    overflow: hidden;
+}
+
+.shot-view {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    min-height: 0;
+    max-height: none;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+}
+
+.shot-stage {
+    display: grid;
+    grid-template-columns: 104px auto minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: stretch;
+    flex: 1;
+    min-height: 0;
+    margin-top: 8px;
+}
+
+.shot-rail {
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.shot-thumb {
+    position: relative;
+    flex: none;
+    height: 78px;
+    border: 1px solid #d5dde6;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #fff;
+}
+
+.shot-thumb.on {
+    border-color: var(--forest);
+    box-shadow: inset 0 0 0 1px var(--forest);
+}
+
+.shot-thumb iframe {
+    width: 210%;
+    height: 210%;
+    border: 0;
+    pointer-events: none;
+    transform: scale(0.48);
+    transform-origin: top left;
+}
+
+.shot-thumb button {
+    position: absolute;
+    inset: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+.shot-stage .button {
+    align-self: center;
+}
+
+.shot-view .report-actions {
+    flex: none;
+    margin-top: 8px;
+}
+
+.shot-frame {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    border: 1px solid #e6e8ec;
+    border-radius: 8px;
+    background: #fff;
+}
+
 .print-pick select, .print-pick input {
     margin: 4px 0 8px;
 }
@@ -1795,6 +2093,24 @@ canvas.ruler, canvas.aeeg {
     padding: 16px 18px 14px;
 }
 
+.report-card.setup {
+    box-sizing: border-box;
+    width: min(480px, 100%);
+}
+
+.report-card.setup .report-check {
+    white-space: nowrap;
+}
+
+.report-card.compact {
+    width: min(24rem, 100%);
+}
+
+.report-card.compact .button.file {
+    display: inline-flex;
+    width: fit-content;
+}
+
 .report-head {
     display: flex;
     align-items: baseline;
@@ -1840,6 +2156,75 @@ canvas.ruler, canvas.aeeg {
     flex-direction: column;
 }
 
+.template-block {
+    margin-top: 12px;
+}
+
+.template-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    background: rgba(28, 36, 48, 0.45);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 24px 12px;
+    overflow: auto;
+}
+
+.template-form {
+    position: relative;
+    width: min(680px, 100%);
+    max-width: 680px;
+    min-width: 0;
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    padding: 16px 18px 14px;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 12px 40px rgba(28, 36, 48, 0.2);
+}
+
+.template-form label {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.template-form input:disabled {
+    background: #f4f1ea;
+    color: var(--ink);
+    cursor: default;
+}
+
+.template-form-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.template-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: end;
+}
+
+.template-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.template-actions .button {
+    flex: 1 1 auto;
+}
+
+.report-field select,
+.template-row select,
+.template-form input,
+.template-form textarea,
 .report-grid input, .report-grid textarea, .report-select select {
     width: 100%;
     box-sizing: border-box;
@@ -2035,6 +2420,34 @@ canvas.ruler, canvas.aeeg {
 
 .protocol-probes span:last-child {
     color: #3d4a5c;
+}
+
+.rhythm-scroll {
+    overflow-x: auto;
+    margin-top: 8px;
+}
+
+.rhythm {
+    border-collapse: collapse;
+    font-size: 11px;
+}
+
+.rhythm th,
+.rhythm td {
+    border: 1px solid var(--line);
+    padding: 3px 6px;
+    text-align: center;
+    white-space: nowrap;
+}
+
+.rhythm th {
+    font-weight: 600;
+    background: #f7f4ea;
+}
+
+.rhythm td:first-child,
+.rhythm th:first-child {
+    text-align: left;
 }
 
 .protocol-sheet dt {
@@ -2487,36 +2900,172 @@ canvas.ruler, canvas.aeeg {
     top: 0.5rem;
 }
 
-.loading-progress {
-    position: absolute;
-    display: block;
-    width: 8rem;
-    height: 8rem;
-    inset: 20vh 0 auto 0;
-    margin: 0 auto;
+.boot {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 22px;
+    background:
+        radial-gradient(ellipse at 50% 45%, var(--card) 0%, var(--paper) 62%);
+    animation: boot-in 0.5s ease-out both;
 }
 
-.loading-progress circle {
+.boot-mark {
+    font-family: var(--serif);
+    font-size: clamp(34px, 5vw, 46px);
+    font-weight: 500;
+    letter-spacing: -0.03em;
+    color: var(--forest);
+}
+
+.boot-trace {
+    position: relative;
+    width: min(360px, 80vw);
+    height: 100px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background-color: #f8f4ea;
+    background-image:
+        linear-gradient(rgba(28, 61, 54, 0.09) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(28, 61, 54, 0.09) 1px, transparent 1px),
+        linear-gradient(rgba(28, 61, 54, 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(28, 61, 54, 0.04) 1px, transparent 1px);
+    background-size: 30px 30px, 30px 30px, 6px 6px, 6px 6px;
+    background-position: -1px -1px;
+    box-shadow: 0 18px 40px -24px rgba(20, 48, 42, 0.45);
+    overflow: hidden;
+}
+
+.boot-wave {
+    position: absolute;
+    top: 6px;
+    left: 0;
+    width: min(360px, 80vw);
+    height: 88px;
     fill: none;
-    stroke: #e0e0e0;
-    stroke-width: 0.6rem;
-    transform-origin: 50% 50%;
-    transform: rotate(-90deg);
+    stroke: rgba(28, 61, 54, 0.16);
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
 }
 
-.loading-progress circle:last-child {
-    stroke: #1b6ec2;
-    stroke-dasharray: calc(3.141 * var(--blazor-load-percentage, 0%) * 0.8), 500%;
-    transition: stroke-dasharray 0.05s linear;
+.boot-wave.ink {
+    stroke: var(--forest);
+    stroke-width: 2;
 }
 
-.loading-progress-text {
+.boot-fill {
     position: absolute;
-    text-align: center;
-    font-weight: 600;
-    inset: calc(20vh + 3.25rem) 0 auto 0;
+    inset: 0 auto 0 0;
+    width: var(--blazor-load-percentage, 0%);
+    overflow: hidden;
+    transition: width 0.25s ease-out;
 }
 
-.loading-progress-text:after {
-    content: var(--blazor-load-percentage-text, "Загрузка");
+.boot-pen {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--blazor-load-percentage, 0%);
+    width: 2px;
+    margin-left: -1px;
+    background: linear-gradient(transparent, rgba(28, 61, 54, 0.55) 30%, rgba(28, 61, 54, 0.55) 70%, transparent);
+    transition: left 0.25s ease-out;
+}
+
+.boot-pen::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 9px;
+    height: 9px;
+    margin: -4.5px 0 0 -4.5px;
+    border-radius: 50%;
+    background: var(--forest);
+    box-shadow: 0 0 0 0 rgba(28, 61, 54, 0.45);
+    animation: boot-pulse 1.4s ease-out infinite;
+}
+
+.boot-text {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    color: var(--muted);
+    font-size: 13px;
+    letter-spacing: 0.02em;
+}
+
+.boot-percent {
+    min-width: 3.5em;
+    color: var(--forest);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.boot-percent::after {
+    content: var(--blazor-load-percentage-text, "");
+}
+
+.report-prep {
+    z-index: 24;
+    background: rgba(28, 36, 48, 0.22);
+}
+
+.report-prep .boot-text {
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: rgba(255, 252, 247, 0.94);
+}
+
+.report-pen-run {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.report-prep .boot-pen {
+    left: 0;
+    transition: none;
+    will-change: transform;
+    animation: report-pen 1.6s ease-in-out infinite;
+}
+
+@keyframes report-pen {
+    0%, 100% { transform: translateX(18px); }
+    50% { transform: translateX(calc(min(360px, 80vw) - 20px)); }
+}
+
+@keyframes boot-pulse {
+    0% {
+        box-shadow: 0 0 0 0 rgba(28, 61, 54, 0.45);
+    }
+
+    100% {
+        box-shadow: 0 0 0 12px rgba(28, 61, 54, 0);
+    }
+}
+
+@keyframes boot-in {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .boot,
+    .boot-pen::after,
+    .report-prep .boot-pen {
+        animation: none;
+    }
 }

@@ -20,7 +20,16 @@ public sealed record SenderPrice(string Login, string Name, int Routine, int Day
 
 public sealed record OrganizationAccount(string Login, string Name, int Debt, int Routine, int Day, int Night, int Full, bool Confirmed = false);
 
+public sealed record PaymentNotice(int Index, int Rubles, int DebtAfter);
+
 public sealed record AccountLine(string Login, string Name, string Role);
+
+public sealed record DoctorTemplateLine(string Name, string Conclusion);
+
+public sealed record DoctorDeskLine(string Name, string Institution, string? Logo, IReadOnlyList<DoctorTemplateLine> Templates)
+{
+    public static DoctorDeskLine Empty { get; } = new("", "", null, []);
+}
 
 public sealed record InviteLine(string Role, DateTimeOffset Expires);
 
@@ -328,7 +337,7 @@ public sealed class PracticeStore
         }
     }
 
-    public bool AddPayment(string login, int rubles, DateTimeOffset now)
+    public bool AddPayment(string login, int rubles, int debtAfter, DateTimeOffset now)
     {
         lock (gate)
         {
@@ -336,8 +345,41 @@ public sealed class PracticeStore
             if (found is null || found.Role != DoorRole.Sender)
                 return false;
             found.Payments ??= [];
-            found.Payments.Add(new Payment { Rubles = rubles, At = now });
+            found.Payments.Add(new Payment { Rubles = rubles, At = now, DebtAfter = debtAfter, ClinicSeen = false });
             Save(now);
+            return true;
+        }
+    }
+
+    public IReadOnlyList<PaymentNotice> UnseenPayments(string login)
+    {
+        lock (gate)
+        {
+            var found = Find(login);
+            if (found?.Payments is null)
+                return [];
+            var list = new List<PaymentNotice>();
+            for (var i = 0; i < found.Payments.Count; i++)
+            {
+                if (found.Payments[i].ClinicSeen == false)
+                    list.Add(new PaymentNotice(i, found.Payments[i].Rubles, found.Payments[i].DebtAfter));
+            }
+
+            return list;
+        }
+    }
+
+    public bool MarkPaymentSeen(string login, int index)
+    {
+        lock (gate)
+        {
+            var found = Find(login);
+            if (found?.Payments is null || index < 0 || index >= found.Payments.Count)
+                return false;
+            if (found.Payments[index].ClinicSeen == true)
+                return true;
+            found.Payments[index].ClinicSeen = true;
+            Save(DateTimeOffset.UtcNow);
             return true;
         }
     }
@@ -404,6 +446,149 @@ public sealed class PracticeStore
         }
     }
 
+    public DoctorDeskLine DeskFor(string login)
+    {
+        lock (gate)
+        {
+            var found = FindDoctor(login.Trim());
+            return found is null ? DoctorDeskLine.Empty : ToLine(found);
+        }
+    }
+
+    public bool SaveDoctorFile(string login, string name, string institution, string? logo, DateTimeOffset now)
+    {
+        var cleanLogin = login.Trim();
+        if (!LoginOk(cleanLogin))
+            return false;
+        var cleanName = name.Trim();
+        var cleanPlace = institution.Trim();
+        if (cleanName.Length > 120 || cleanPlace.Length > 300)
+            return false;
+        if (HasControl(cleanName) || HasControl(cleanPlace))
+            return false;
+        var cleanLogo = string.IsNullOrWhiteSpace(logo) ? "" : logo.Trim();
+        if (!LogoOk(cleanLogo))
+            return false;
+
+        lock (gate)
+        {
+            var found = FindDoctor(cleanLogin) ?? AddDoctor(cleanLogin);
+            found.Name = cleanName;
+            found.Institution = cleanPlace;
+            found.LogoDataUrl = cleanLogo;
+            Save(now);
+            return true;
+        }
+    }
+
+    public string? CreateTemplate(string login, string name, string conclusion, DateTimeOffset now)
+    {
+        if (!TryTemplate(login, name, conclusion, out var cleanLogin, out var cleanName, out var cleanText, out var error))
+            return error;
+
+        lock (gate)
+        {
+            var found = FindDoctor(cleanLogin) ?? AddDoctor(cleanLogin);
+            found.Templates ??= [];
+            if (found.Templates.Any(item => item.Name.Equals(cleanName, StringComparison.Ordinal)))
+                return "taken";
+            found.Templates.Add(new StoredTemplate { Name = cleanName, Conclusion = cleanText });
+            Save(now);
+            return null;
+        }
+    }
+
+    public string? UpdateTemplate(string login, string name, string conclusion, DateTimeOffset now)
+    {
+        if (!TryTemplate(login, name, conclusion, out var cleanLogin, out var cleanName, out var cleanText, out var error))
+            return error;
+
+        lock (gate)
+        {
+            var found = FindDoctor(cleanLogin);
+            var item = found?.Templates?.FirstOrDefault(template => template.Name.Equals(cleanName, StringComparison.Ordinal));
+            if (item is null)
+                return "missing";
+            item.Conclusion = cleanText;
+            Save(now);
+            return null;
+        }
+    }
+
+    private static bool TryTemplate(string login, string name, string conclusion, out string cleanLogin, out string cleanName, out string cleanText, out string? error)
+    {
+        cleanLogin = login.Trim();
+        cleanName = name.Trim();
+        cleanText = conclusion.Trim();
+        error = null;
+        if (!LoginOk(cleanLogin) || !NameOk(cleanName))
+        {
+            error = "name";
+            return false;
+        }
+
+        if (cleanText.Length > 4000 || HasControl(cleanText))
+        {
+            error = "text";
+            return false;
+        }
+
+        return true;
+    }
+
+    private DoctorFile? FindDoctor(string login)
+    {
+        state.Doctors ??= [];
+        foreach (var doctor in state.Doctors)
+        {
+            if (doctor.Login.Equals(login, StringComparison.Ordinal))
+                return doctor;
+        }
+
+        return null;
+    }
+
+    private DoctorFile AddDoctor(string login)
+    {
+        state.Doctors ??= [];
+        var doctor = new DoctorFile { Login = login };
+        state.Doctors.Add(doctor);
+        return doctor;
+    }
+
+    private static DoctorDeskLine ToLine(DoctorFile doctor)
+    {
+        var templates = (doctor.Templates ?? [])
+            .Where(item => NameOk(item.Name))
+            .Select(item => new DoctorTemplateLine(item.Name, item.Conclusion ?? ""))
+            .ToArray();
+        var logo = string.IsNullOrWhiteSpace(doctor.LogoDataUrl) ? null : doctor.LogoDataUrl;
+        return new DoctorDeskLine(doctor.Name ?? "", doctor.Institution ?? "", logo, templates);
+    }
+
+    private static bool HasControl(string text)
+    {
+        foreach (var letter in text)
+        {
+            if (letter < ' ' && letter is not '\n' and not '\r' and not '\t')
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool LogoOk(string logo)
+    {
+        if (logo.Length == 0)
+            return true;
+        if (logo.Length > 2_000_000)
+            return false;
+        var comma = logo.IndexOf(',');
+        if (comma < 0)
+            return false;
+        return logo[..comma] is "data:image/png;base64" or "data:image/jpeg;base64" or "data:image/jpg;base64" or "data:image/webp;base64";
+    }
+
     internal static bool NameOk(string name)
     {
         if (name.Length is < 1 or > 80)
@@ -463,6 +648,22 @@ public sealed class PracticeStore
     {
         public List<Reader> Readers { get; set; } = [];
         public List<Invite> Invites { get; set; } = [];
+        public List<DoctorFile> Doctors { get; set; } = [];
+    }
+
+    private sealed class DoctorFile
+    {
+        public string Login { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Institution { get; set; } = "";
+        public string LogoDataUrl { get; set; } = "";
+        public List<StoredTemplate> Templates { get; set; } = [];
+    }
+
+    private sealed class StoredTemplate
+    {
+        public string Name { get; set; } = "";
+        public string Conclusion { get; set; } = "";
     }
 
     private sealed class Reader
@@ -489,7 +690,9 @@ public sealed class PracticeStore
     private sealed class Payment
     {
         public int Rubles { get; set; }
+        public int DebtAfter { get; set; }
         public DateTimeOffset At { get; set; }
+        public bool? ClinicSeen { get; set; }
     }
 
     private sealed class Invite

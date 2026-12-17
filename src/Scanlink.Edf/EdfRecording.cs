@@ -192,6 +192,53 @@ public sealed class EdfRecording : IDisposable
         return new PhysicalWindow(startSeconds, rate, samples);
     }
 
+    /// <summary>
+    /// Сколько байт от начала файла нужно, чтобы прочитать окно.
+    /// У сплошной записи это заголовок и блоки до конца окна.
+    /// У прерывистой время блоков лежит в аннотациях, поэтому нужен весь файл.
+    /// </summary>
+    public long BytesNeeded(double startSeconds, double seconds)
+    {
+        var continuous = Kind is not EdfFileKind.EdfPlusD and not EdfFileKind.BdfPlusD;
+        if (!continuous || _recordSize <= 0 || RecordDurationSeconds <= 0 || DataRecordCount == 0)
+            return _stream.Length;
+
+        var end = startSeconds + Math.Max(0, seconds);
+        if (end <= 0)
+            return _headerBytes;
+
+        var last = (int)Math.Floor((end - 1e-6) / RecordDurationSeconds);
+        if (last < 0)
+            last = 0;
+        if (last >= DataRecordCount)
+            last = DataRecordCount - 1;
+
+        var offset = _headerBytes + (long)(last + 1) * _recordSize;
+        return offset > _stream.Length ? _stream.Length : offset;
+    }
+
+    /// <summary>
+    /// Байты, без которых это окно не прочитать. У сплошной записи это блоки окна, не весь префикс файла.
+    /// </summary>
+    public (long From, long To) ByteWindow(double startSeconds, double seconds)
+    {
+        var to = BytesNeeded(startSeconds, seconds);
+        var continuous = Kind is not EdfFileKind.EdfPlusD and not EdfFileKind.BdfPlusD;
+        if (!continuous || _recordSize <= 0 || RecordDurationSeconds <= 0 || DataRecordCount == 0)
+            return (0, to);
+
+        var first = (int)Math.Floor(Math.Max(0, startSeconds) / RecordDurationSeconds);
+        if (first >= DataRecordCount)
+            first = DataRecordCount - 1;
+        if (first < 0)
+            first = 0;
+
+        var from = _headerBytes + (long)first * _recordSize;
+        if (from > to)
+            from = to;
+        return (from, to);
+    }
+
     public void Dispose()
     {
         if (_disposed)

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.JSInterop;
+using Scanlink.Signal;
 
 namespace Scanlink.Web;
 
@@ -22,9 +23,27 @@ public partial class ReportDialog : ComponentBase
     private string? pdfError;
     private IJSObjectReference? module;
     private ReportDraft? seenDraft;
+    private string surname = "";
+    private string given = "";
+    private string patronymic = "";
+    private string seenName = "";
+    private string doctorSurname = "";
+    private string doctorGiven = "";
+    private string doctorPatronymic = "";
+    private string seenDoctor = "";
+    private bool openSeen;
+    private bool profileReady;
+    private Task? deskLoad;
+    private bool savingProtocol;
+    private bool askDownload;
+    private bool protocolStored;
+    private byte[]? readyPdf;
 
     [Inject]
     private IJSRuntime Js { get; set; } = default!;
+
+    [Inject]
+    private DoorClient Door { get; set; } = default!;
 
     [Parameter]
     public bool Open { get; set; }
@@ -42,7 +61,13 @@ public partial class ReportDialog : ComponentBase
     public IReadOnlyList<ProtocolProbe> Probes { get; set; } = [];
 
     [Parameter]
+    public IReadOnlyList<ProbeRhythm> Rhythm { get; set; } = [];
+
+    [Parameter]
     public EventCallback OnClose { get; set; }
+
+    [Parameter]
+    public string? StudyId { get; set; }
 
     private string Title => step switch
     {
@@ -86,6 +111,66 @@ public partial class ReportDialog : ComponentBase
         }
     }
 
+    private string Surname
+    {
+        get => surname;
+        set
+        {
+            surname = value;
+            WriteName();
+        }
+    }
+
+    private string Given
+    {
+        get => given;
+        set
+        {
+            given = value;
+            WriteName();
+        }
+    }
+
+    private string Patronymic
+    {
+        get => patronymic;
+        set
+        {
+            patronymic = value;
+            WriteName();
+        }
+    }
+
+    private string DoctorSurname
+    {
+        get => doctorSurname;
+        set
+        {
+            doctorSurname = value;
+            WriteDoctor();
+        }
+    }
+
+    private string DoctorGiven
+    {
+        get => doctorGiven;
+        set
+        {
+            doctorGiven = value;
+            WriteDoctor();
+        }
+    }
+
+    private string DoctorPatronymic
+    {
+        get => doctorPatronymic;
+        set
+        {
+            doctorPatronymic = value;
+            WriteDoctor();
+        }
+    }
+
     protected override void OnParametersSet()
     {
         if (!ReferenceEquals(seenDraft, Draft))
@@ -93,25 +178,111 @@ public partial class ReportDialog : ComponentBase
             seenDraft = Draft;
             step = ReportStep.Setup;
             logoError = null;
+            openSeen = false;
+            profileReady = false;
+            deskLoad = null;
+            ReadName();
+            ReadDoctor();
         }
+
+        if (!string.Equals(seenName, Draft.PatientName, StringComparison.Ordinal))
+            ReadName();
+        if (!string.Equals(seenDoctor, Draft.DoctorName, StringComparison.Ordinal))
+            ReadDoctor();
+        if (Open && !openSeen)
+        {
+            openSeen = true;
+            profileReady = false;
+            deskLoad = LoadDesk();
+        }
+        else if (!Open)
+        {
+            openSeen = false;
+        }
+    }
+
+    private bool DoctorBlank() =>
+        string.IsNullOrWhiteSpace(Draft.DoctorName)
+        && string.IsNullOrWhiteSpace(Draft.Institution)
+        && string.IsNullOrWhiteSpace(Draft.LogoDataUrl);
+
+    private async Task LoadDesk()
+    {
+        var emptyAtStart = DoctorBlank();
+        var desk = await Door.LoadDesk();
+        if (desk is null)
+            return;
+        if (emptyAtStart && string.IsNullOrWhiteSpace(Draft.DoctorName))
+        {
+            Draft.DoctorName = desk.Name ?? "";
+            ReadDoctor();
+        }
+
+        if (emptyAtStart && string.IsNullOrWhiteSpace(Draft.Institution))
+            Draft.Institution = desk.Institution ?? "";
+        if (emptyAtStart && string.IsNullOrWhiteSpace(Draft.LogoDataUrl) && !string.IsNullOrWhiteSpace(desk.LogoDataUrl))
+            Draft.LogoDataUrl = desk.LogoDataUrl;
+        profileReady = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RememberDoctor()
+    {
+        if (step != ReportStep.Doctor)
+            return;
+        if (deskLoad is not null)
+            await deskLoad;
+        if (!profileReady)
+            return;
+        WriteDoctor();
+        await Door.SaveDoctorProfile(Draft.DoctorName ?? "", Draft.Institution ?? "", Draft.LogoDataUrl);
+    }
+
+    private void ReadName()
+    {
+        (surname, given, patronymic) = PatientPassport.Split(Draft.PatientName);
+        seenName = Draft.PatientName ?? "";
+    }
+
+    private void WriteName()
+    {
+        var full = PatientPassport.Join(surname, given, patronymic);
+        Draft.PatientName = full;
+        seenName = full;
+    }
+
+    private void ReadDoctor()
+    {
+        (doctorSurname, doctorGiven, doctorPatronymic) = PatientPassport.Split(Draft.DoctorName);
+        seenDoctor = Draft.DoctorName ?? "";
+    }
+
+    private void WriteDoctor()
+    {
+        var full = PatientPassport.Join(doctorSurname, doctorGiven, doctorPatronymic);
+        Draft.DoctorName = full;
+        seenDoctor = full;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=21");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=27");
     }
 
     private void Start() => step = Path.First();
 
-    private void Next()
+    private async Task Next()
     {
+        if (step == ReportStep.Patient)
+            WriteName();
+        await RememberDoctor();
         var path = Path.ToList();
         var index = path.IndexOf(step);
         step = index < 0 || index + 1 >= path.Count ? ReportStep.Preview : path[index + 1];
     }
 
-    private void Back()
+    private async Task Back()
     {
         if (step == ReportStep.Preview)
         {
@@ -119,40 +290,116 @@ public partial class ReportDialog : ComponentBase
             return;
         }
 
+        await RememberDoctor();
         var path = Path.ToList();
         var index = path.IndexOf(step);
         step = index <= 0 ? ReportStep.Setup : path[index - 1];
     }
 
-    private void FormProtocol() => step = ReportStep.Preview;
+    private async Task FormProtocol()
+    {
+        if (savingProtocol)
+            return;
+        savingProtocol = true;
+        pdfError = null;
+        try
+        {
+            var bytes = await ProtocolFile();
+            if (bytes is null)
+                return;
+            if (!string.IsNullOrEmpty(StudyId) && !await Door.SaveProtocol(StudyId, bytes))
+            {
+                pdfError = "Протокол не сохранился в запросе.";
+                return;
+            }
+
+            readyPdf = bytes;
+            protocolStored = !string.IsNullOrEmpty(StudyId);
+            askDownload = true;
+            step = ReportStep.Preview;
+        }
+        finally
+        {
+            savingProtocol = false;
+        }
+    }
+
+    private string PaperName => ProtocolNames.File(Surname, ExamStart == default ? null : ExamStart);
+
+    private async Task AnswerDownload(bool download)
+    {
+        askDownload = false;
+        if (!download || readyPdf is null || module is null)
+            return;
+        await module.InvokeVoidAsync("downloadFile", PaperName, readyPdf);
+    }
 
     private async Task PrintProtocol()
     {
-        if (module is not null)
-            await module.InvokeVoidAsync("printProtocol");
+        var bytes = await ProtocolFile();
+        if (bytes is null || module is null)
+            return;
+
+        await module.InvokeVoidAsync("printPdf", bytes);
     }
 
     private async Task DownloadPdf()
     {
+        var bytes = await ProtocolFile();
+        if (bytes is null || module is null)
+            return;
+
+        await module.InvokeVoidAsync("downloadFile", PaperName, bytes);
+    }
+
+    private async Task<byte[]?> ProtocolFile()
+    {
         pdfError = null;
         try
         {
-            var bytes = ProtocolPdf.Create(Draft, ExamLine, Probes);
-            if (module is null)
+            var sheets = await ProtocolShots();
+            if (sheets is null)
             {
                 pdfError = "PDF не собрался.";
-                return;
+                return null;
             }
 
-            await module.InvokeVoidAsync("downloadFile", "Протокол ЭЭГ.pdf", bytes);
+            var bytes = ProtocolPdf.Create(Draft, ExamLine, Probes, Rhythm, sheets);
+            if (module is null)
+                pdfError = "PDF не собрался.";
+            return bytes;
         }
         catch (Exception)
         {
             pdfError = "PDF не собрался.";
+            return null;
         }
     }
 
-    private async Task Close() => await OnClose.InvokeAsync();
+    private async Task<IReadOnlyList<byte[]>?> ProtocolShots()
+    {
+        if (string.IsNullOrEmpty(StudyId))
+            return [];
+        var ids = await Door.ListShots(StudyId);
+        if (ids is null)
+            return null;
+        var sheets = new List<byte[]>(ids.Length);
+        foreach (var id in ids)
+        {
+            var file = await Door.ReadShot(StudyId, id);
+            if (file is null)
+                return null;
+            sheets.Add(file);
+        }
+
+        return sheets;
+    }
+
+    private async Task Close()
+    {
+        await RememberDoctor();
+        await OnClose.InvokeAsync();
+    }
 
     private void DecreaseAge() => Draft.Age = Math.Max(0, Draft.Age - 1);
 

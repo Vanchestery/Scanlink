@@ -58,6 +58,50 @@ public class MontageTests
     }
 
     [Fact]
+    public void Transverse_keeps_pulse_as_the_bottom_row()
+    {
+        // Имена и частоты из EEGSurvey_20261202140939: 20 ЭЭГ по 500 Гц и SpO2 на 50 Гц. Pz в файле нет.
+        var channels = new NamedChannel[]
+        {
+            new(0, "Fp1-A1", 500),
+            new(1, "Fp2-A2", 500),
+            new(2, "FpZ-A1", 500),
+            new(3, "F3-A1", 500),
+            new(4, "F4-A2", 500),
+            new(5, "FZ-A1", 500),
+            new(6, "F7-A1", 500),
+            new(7, "F8-A2", 500),
+            new(8, "C3-A1", 500),
+            new(9, "C4-A2", 500),
+            new(10, "CZ-A2", 500),
+            new(11, "T3-A1", 500),
+            new(12, "T4-A2", 500),
+            new(13, "P3-A1", 500),
+            new(14, "P4-A2", 500),
+            new(15, "T5-A1", 500),
+            new(16, "T6-A2", 500),
+            new(17, "O1-A1", 500),
+            new(18, "O2-A2", 500),
+            new(19, "OZ-A2", 500),
+            new(20, "SpO2", 50),
+        };
+
+        var longitudinal = Montage.Arrange(Montage.Longitudinal, channels);
+        var transverse = Montage.Arrange(Montage.Transverse, channels);
+
+        Assert.Equal(19, longitudinal.Count);
+        Assert.Equal("SpO2", longitudinal[^1].Label);
+        Assert.Equal(-1, longitudinal[^1].Grid2);
+
+        Assert.Equal(21, transverse.Count);
+        var pulse = transverse[^1];
+        Assert.Equal("SpO2", pulse.Label);
+        Assert.Equal(20, pulse.Grid1);
+        Assert.Equal(-1, pulse.Grid2);
+        Assert.DoesNotContain(transverse.Take(transverse.Count - 1), lead => lead.Grid1 == 20 || lead.Grid2 == 20);
+    }
+
+    [Fact]
     public void Subtract_keeps_a_gap()
     {
         var left = new[] { 4d, double.NaN, 3d, 8d };

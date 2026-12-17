@@ -1,28 +1,49 @@
 @namespace Scanlink.Web
-@implements IAsyncDisposable
 
-<div class="report-block no-print">
-    <h3>Шаблон</h3>
-    <label class="report-field">
-        <span>Готовые и сохранённые</span>
-        <select value="@Selection" @onchange="Choose">
-            @foreach (var catalog in ProtocolCatalogs.BuiltIn)
-            {
-                <option value="@catalog.Id">@catalog.Title</option>
-            }
-            @foreach (var saved in templates)
-            {
-                <option value="@SavedValue(saved.Name)">@saved.Name</option>
-            }
-        </select>
-    </label>
-    <div class="report-save">
-        <input @bind="draftName" @bind:event="oninput" maxlength="80" placeholder="Имя нового шаблона" />
-        <button type="button" class="button ghost" @onclick="Save">Сохранить шаблон</button>
+<div class="template-block">
+    <div class="template-row">
+        <label>
+            Шаблон
+            <select value="@selected" @onchange="Choose">
+                <option value="">—</option>
+                @foreach (var saved in templates)
+                {
+                    <option value="@saved.Name">@saved.Name</option>
+                }
+            </select>
+        </label>
+        <div class="template-actions">
+            <button type="button" class="button ghost" @onclick="OpenCreate">Создать новый</button>
+            <button type="button" class="button ghost" @onclick="OpenEdit" disabled="@(string.IsNullOrEmpty(selected))">Редактировать</button>
+        </div>
     </div>
-    @if (notice is not null)
-    {
-        <p class="hint">@notice</p>
-    }
-    <p class="hint">Шаблон хранится в этом браузере: списки описания и заключение, без фамилии пациента.</p>
 </div>
+@if (formOpen)
+{
+    <SectionContent SectionName="@FormSection">
+        <div class="template-layer no-print">
+            <section class="template-form" role="dialog" aria-modal="true" aria-labelledby="template-form-title">
+                <header class="report-head">
+                    <h2 id="template-form-title">@(editing ? "Редактирование шаблона" : "Создание шаблона")</h2>
+                    <button type="button" class="report-x" @onclick="CloseForm" aria-label="Закрыть">×</button>
+                </header>
+                <label>
+                    Имя шаблона
+                    <input @bind="formName" @bind:event="oninput" maxlength="80" disabled="@editing" />
+                </label>
+                <label>
+                    Заключение
+                    <textarea @bind="formConclusion" @bind:event="oninput" maxlength="4000" rows="4"></textarea>
+                </label>
+                @if (formError is not null)
+                {
+                    <p class="error">@formError</p>
+                }
+                <div class="template-form-actions">
+                    <button type="button" class="button" @onclick="Save" disabled="@saving">Сохранить</button>
+                    <button type="button" class="button ghost" @onclick="CloseForm">Отмена</button>
+                </div>
+            </section>
+        </div>
+    </SectionContent>
+}

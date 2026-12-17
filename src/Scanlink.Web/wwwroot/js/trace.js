@@ -464,6 +464,16 @@ export function letPaint() {
     return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
 }
 
+export function blobUrl(bytes, type) {
+    const blob = new Blob([bytes], { type: type || "application/pdf" });
+    return URL.createObjectURL(blob);
+}
+
+export function revokeUrl(url) {
+    if (url)
+        URL.revokeObjectURL(url);
+}
+
 export function downloadFile(name, bytes) {
     const blob = new Blob([bytes], { type: "application/pdf" });
     const link = document.createElement("a");
@@ -474,14 +484,67 @@ export function downloadFile(name, bytes) {
     URL.revokeObjectURL(url);
 }
 
-export function printProtocol() {
-    document.body.classList.add("protocol-print");
-    const restore = () => {
-        document.body.classList.remove("protocol-print");
-        window.removeEventListener("afterprint", restore);
-    };
-    window.addEventListener("afterprint", restore);
-    window.print();
+let protocolPrint;
+
+export function printPdf(bytes) {
+    if (protocolPrint) {
+        const previous = protocolPrint;
+        protocolPrint = null;
+        URL.revokeObjectURL(previous.dataset.url || "");
+        previous.remove();
+    }
+
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const url = URL.createObjectURL(blob);
+    const frame = document.createElement("iframe");
+    frame.dataset.url = url;
+    frame.title = "Протокол ЭЭГ";
+    frame.style.position = "fixed";
+    frame.style.left = "0";
+    frame.style.top = "0";
+    frame.style.width = "210mm";
+    frame.style.height = "297mm";
+    frame.style.border = "0";
+    frame.style.opacity = "0";
+    frame.style.pointerEvents = "none";
+    frame.src = url;
+    document.body.appendChild(frame);
+    protocolPrint = frame;
+    return new Promise((resolve) => {
+        let opened = false;
+        const open = () => {
+            if (opened) {
+                return;
+            }
+            opened = true;
+            resolve();
+        };
+        frame.onload = () => {
+            const win = frame.contentWindow;
+            if (!win) {
+                open();
+                return;
+            }
+
+            const done = () => {
+                win.removeEventListener("afterprint", done);
+                if (protocolPrint !== frame) {
+                    return;
+                }
+
+                protocolPrint = null;
+                URL.revokeObjectURL(url);
+                frame.remove();
+            };
+            win.addEventListener("afterprint", done);
+            window.setTimeout(() => {
+                win.focus();
+                win.print();
+                open();
+            }, 300);
+        };
+        window.setTimeout(open, 8000);
+    });
 }
 
 export function printPage() {
@@ -1028,16 +1091,17 @@ function drawNotes(ctx, size, frame) {
             return;
         }
 
+        const labelTop = note.bottom > note.top ? frameTop : 0;
         ctx.save();
-        ctx.beginPath();
-        ctx.rect(left, 0, box, height);
-        ctx.clip();
         ctx.fillStyle = "#9a3412";
         ctx.font = "12px Segoe UI, sans-serif";
         ctx.textAlign = "left";
-        ctx.textBaseline = "bottom";
-        ctx.translate(left + 13, frameTop + 8);
+        const gap = 4;
+        const breadth = 14;
+        const outsideLeft = left - gap - breadth >= 2;
+        ctx.translate(outsideLeft ? left - gap : left + box + gap, labelTop);
         ctx.rotate(Math.PI / 2);
+        ctx.textBaseline = outsideLeft ? "top" : "bottom";
         ctx.fillText(note.name, 0, 0);
         ctx.restore();
     });
@@ -1683,7 +1747,35 @@ function strokeIntegratedEdge(ctx, edge, yOf) {
     ctx.stroke();
 }
 
-const templateKey = "scanlink.protocol-templates";
+export function placeLabelMenu(menu, canvas, frame, timebar) {
+    const canvasRect = canvas.getBoundingClientRect();
+    const barTop = timebar && typeof timebar.getBoundingClientRect === "function"
+        ? timebar.getBoundingClientRect().top
+        : window.innerHeight;
+    const gap = 8;
+    const limitTop = gap;
+    const limitBottom = Math.max(limitTop + 120, Math.min(window.innerHeight - gap, barTop - gap));
+    const room = limitBottom - limitTop;
+    const menuRect = menu.getBoundingClientRect();
+    const width = menuRect.width || 240;
+    const height = Math.min(menuRect.height || 320, room);
+    const frameLeft = canvasRect.left + (frame.x || 0);
+    const frameTop = canvasRect.top + (frame.y || 0);
+    const frameRight = frameLeft + (frame.width || 0);
+    let left = frameRight + gap;
+    if (left + width > window.innerWidth - gap) {
+        left = frameLeft - gap - width;
+    }
+    left = Math.max(gap, Math.min(left, window.innerWidth - gap - width));
+    let top = frameTop;
+    if (top + height > limitBottom) {
+        top = limitBottom - height;
+    }
+    if (top < limitTop) {
+        top = limitTop;
+    }
+    return { left, top, maxHeight: room };
+}
 
 export function choiceBox(element) {
     const rect = element.getBoundingClientRect();
@@ -1694,12 +1786,4 @@ export function choiceBox(element) {
         width: rect.width,
         viewHeight: window.innerHeight,
     };
-}
-
-export function loadProtocolTemplates() {
-    return localStorage.getItem(templateKey) || "";
-}
-
-export function saveProtocolTemplates(json) {
-    localStorage.setItem(templateKey, json);
 }
