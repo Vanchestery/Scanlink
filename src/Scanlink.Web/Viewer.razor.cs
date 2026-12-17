@@ -447,7 +447,7 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=38");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=39");
             resizeRef = DotNetObjectReference.Create(this);
             glideRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
@@ -1938,7 +1938,7 @@ public partial class Viewer : ComponentBase
             return;
 
         var visible = VisibleSeconds;
-        var columns = Math.Max(1, (int)Math.Round(paperWidth * span / Math.Max(visible, 0.05)));
+        var columns = Math.Max(1, (int)Math.Round((origin + span) * PixelsPerSecond) - (int)Math.Round(origin * PixelsPerSecond));
         var onPage = held is LocalSlice || (windowed && !string.IsNullOrEmpty(StudyId));
         byte[]? packed = null;
         PaintMeta[]? metas = null;
@@ -2209,15 +2209,22 @@ public partial class Viewer : ComponentBase
             : glideDirection < 0
                 ? Math.Min(2.2, Math.Max(0, screens - 1))
                 : 1;
-        var behind = visible * behindShare;
-        origin = Math.Max(0, shown - behind);
-        span = Math.Min(Math.Max(0, recording.RecordedSpanSeconds - origin), visible * screens);
-        if (span < 0.05)
-            return false;
-
+        var pps = PixelsPerSecond;
+        var rawOrigin = Math.Max(0, shown - visible * behindShare);
+        var rawEnd = Math.Min(recording.RecordedSpanSeconds, rawOrigin + visible * screens);
         var covered = Math.Min(visible, Math.Max(0, recording.RecordedSpanSeconds - shown));
-        if (origin + span < shown + covered - 0.001)
-            origin = Math.Max(0, shown + covered - span);
+        if (rawEnd < shown + covered - 0.001)
+        {
+            rawOrigin = Math.Max(0, shown + covered - visible * screens);
+            rawEnd = Math.Min(recording.RecordedSpanSeconds, rawOrigin + visible * screens);
+        }
+
+        // Snap to the paper's pixel grid so the next strip continues the same seconds.
+        origin = pps > 0 ? Math.Floor(rawOrigin * pps) / pps : rawOrigin;
+        var end = pps > 0 ? Math.Ceiling(rawEnd * pps) / pps : rawEnd;
+        if (end > recording.RecordedSpanSeconds)
+            end = recording.RecordedSpanSeconds;
+        span = end - origin;
         return span >= 0.05;
     }
 
@@ -3031,33 +3038,6 @@ public partial class Viewer : ComponentBase
         value?.ToString(CultureInfo.InvariantCulture) ?? "";
 
     private readonly record struct TimeMark(string Text, string Left);
-
-    private IEnumerable<TimeMark> TimeMarks
-    {
-        get
-        {
-            if (recording is null || paperWidth < 40)
-                yield break;
-
-            var seconds = VisibleSeconds;
-            if (seconds <= 0.05)
-                yield break;
-
-            var step = ScaleStep(seconds, paperWidth);
-            var start = viewStart;
-            var first = Math.Ceiling(start / step - 1e-9) * step;
-            var edge = 36d / paperWidth;
-            var rightEdge = (AeegReady ? 96d : 36d) / paperWidth;
-            for (var t = first; t <= start + seconds + 1e-6; t += step)
-            {
-                var ratio = (t - start) / seconds;
-                if (ratio < edge || ratio > 1 - rightEdge)
-                    continue;
-
-                yield return new TimeMark(FormatScaleClock(t), (ratio * 100).ToString("0.####", invariant) + "%");
-            }
-        }
-    }
 
     private IEnumerable<TimeMark> AeegTimeMarks
     {

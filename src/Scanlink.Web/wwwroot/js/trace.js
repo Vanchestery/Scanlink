@@ -1548,9 +1548,10 @@ function revealAt(canvas, startSeconds, hold) {
     const viewWidth = strip.viewWidth;
     const size = strip.size;
     const take = Math.max(0, Math.min(viewSeconds, end - startSeconds));
+    // The strip is already painted at the paper's pixels per second. Copy that
+    // rectangle across without scaling, or the seam squeezes time and drops seconds.
     const sx = frame.visibleSeconds > 0 ? ((startSeconds - frame.startSeconds) / frame.visibleSeconds) * size.width : 0;
-    const sourceWidth = Math.min(size.width - sx, frame.visibleSeconds > 0 ? (take / frame.visibleSeconds) * size.width : viewWidth);
-    const destWidth = viewSeconds > 0 ? (take / viewSeconds) * viewWidth : viewWidth;
+    const sourceWidth = Math.min(Math.max(0, size.width - sx), frame.visibleSeconds > 0 ? (take / frame.visibleSeconds) * size.width : viewWidth);
     const viewSize = { dpr: size.dpr, width: viewWidth, height: size.height, pitch: size.pitch, count: size.count };
     const pxW = Math.floor(viewWidth * size.dpr);
     const pxH = Math.floor(size.height * size.dpr);
@@ -1567,8 +1568,8 @@ function revealAt(canvas, startSeconds, hold) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
     const buffer = strip.buffer;
-    let sxPx = sx * size.dpr;
-    let swPx = Math.max(1, sourceWidth * size.dpr);
+    let sxPx = Math.round(sx * size.dpr);
+    let swPx = Math.max(1, Math.round(sourceWidth * size.dpr));
     let shPx = size.height * size.dpr;
     if (sxPx < 0) {
         swPx += sxPx;
@@ -1579,6 +1580,9 @@ function revealAt(canvas, startSeconds, hold) {
     }
     if (sxPx + swPx > buffer.width) {
         swPx = buffer.width - sxPx;
+    }
+    if (swPx > canvas.width) {
+        swPx = canvas.width;
     }
     if (shPx > buffer.height) {
         shPx = buffer.height;
@@ -1594,8 +1598,8 @@ function revealAt(canvas, startSeconds, hold) {
         shPx,
         0,
         0,
-        Math.max(1, destWidth * size.dpr),
-        Math.max(1, size.height * size.dpr));
+        swPx,
+        shPx);
     const view = asView(frame, startSeconds);
     view.viewSeconds = 0;
     view.ViewSeconds = 0;
@@ -1668,7 +1672,8 @@ function drawPaper(ctx, size, frame) {
     drawProbeCaption(ctx, size, frame);
 
     const seconds = frame.visibleSeconds;
-    const step = seconds > 40 ? 5 : 1;
+    const screen = numberOf(frame, "viewSeconds", "ViewSeconds");
+    const step = (screen > 0 ? screen : seconds) > 40 ? 5 : 1;
     ctx.strokeStyle = "#e4d9b8";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -2217,8 +2222,28 @@ export function drawRuler(canvas, frame) {
         ctx.lineTo(Math.round(x) + 0.5, 6);
     }
     ctx.stroke();
+    ctx.fillStyle = "#3d4a5c";
+    ctx.font = "13px Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let t = Math.ceil(frame.startSeconds / step) * step; t <= frame.startSeconds + seconds + 1e-6; t += step) {
+        const x = ((t - frame.startSeconds) / seconds) * width;
+        if (x < 36 || x > width - 36) {
+            continue;
+        }
+        ctx.fillText(scaleClock(t), Math.round(x), 14);
+    }
     drawBreakMarks(ctx, width, height, frame);
     drawSheetMark(ctx, width, height, frame);
+}
+
+function scaleClock(seconds) {
+    const whole = Math.max(0, Math.round(Number(seconds) || 0));
+    const hour = Math.floor(whole / 3600);
+    const minute = Math.floor(whole / 60) % 60;
+    const second = whole % 60;
+    const pair = (value) => (value < 10 ? "0" : "") + value;
+    return hour + ":" + pair(minute) + ":" + pair(second);
 }
 
 function readBreaks(frame) {

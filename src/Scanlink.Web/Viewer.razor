@@ -414,12 +414,7 @@
                 </div>
                 <div class="time-paper">
                     <canvas @ref="rulerCanvas" title="Синяя черта и фотоаппарат — правый край листа, если печатать экран"></canvas>
-                    <div class="time-labels">
-                        @foreach (var mark in TimeMarks)
-                        {
-                            <span style="left:@mark.Left">@mark.Text</span>
-                        }
-                    </div>
+                    <div class="time-labels"></div>
                     <div class="study-scale">
                         <canvas @ref="studyScale"></canvas>
                         <input class="scrub no-print" type="range" min="0" max="@MaxStart.ToString(System.Globalization.CultureInfo.InvariantCulture)" step="0.05"
