@@ -1509,6 +1509,12 @@ export function draw(canvas, frame) {
     paint(canvas, frame);
 }
 
+function labelStackHeight(canvas) {
+    const sheet = canvas && canvas.closest ? canvas.closest(".sheet") : null;
+    const labels = sheet ? sheet.querySelector(".labels") : null;
+    return labels ? labels.offsetHeight : 0;
+}
+
 function paperSize(canvas, frame) {
     const dpr = window.devicePixelRatio || 1;
     const viewWidth = Math.max(1, canvas.parentElement.clientWidth);
@@ -1517,7 +1523,8 @@ function paperSize(canvas, frame) {
     const pitch = frame.pitchPx;
     const count = channelCount(frame);
     const trace = numberOf(frame, "traceHeight", "TraceHeight");
-    const height = trace > 0 ? trace : Math.max(pitch, count * pitch);
+    const byRows = pitch > 0 && count > 0 ? pitch * count : 0;
+    const height = Math.max(trace, byRows);
     return { dpr, width, height, pitch, count, viewWidth };
 }
 
@@ -1552,9 +1559,11 @@ function revealAt(canvas, startSeconds, hold) {
     // rectangle across without scaling, or the seam squeezes time and drops seconds.
     const sx = frame.visibleSeconds > 0 ? ((startSeconds - frame.startSeconds) / frame.visibleSeconds) * size.width : 0;
     const sourceWidth = Math.min(Math.max(0, size.width - sx), frame.visibleSeconds > 0 ? (take / frame.visibleSeconds) * size.width : viewWidth);
-    const viewSize = { dpr: size.dpr, width: viewWidth, height: size.height, pitch: size.pitch, count: size.count };
+    const stack = labelStackHeight(canvas);
+    const viewH = stack > size.height + 1 ? stack : size.height;
+    const viewSize = { dpr: size.dpr, width: viewWidth, height: viewH, pitch: size.pitch, count: size.count };
     const pxW = Math.floor(viewWidth * size.dpr);
-    const pxH = Math.floor(size.height * size.dpr);
+    const pxH = Math.floor(viewH * size.dpr);
     if (canvas.width !== pxW || canvas.height !== pxH) {
         place(canvas, viewSize);
     } else {
@@ -1564,13 +1573,12 @@ function revealAt(canvas, startSeconds, hold) {
     const ctx = canvas.getContext("2d");
     ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
     ctx.fillStyle = "#f3edd6";
-    ctx.fillRect(0, 0, viewWidth, size.height);
+    ctx.fillRect(0, 0, viewWidth, viewH);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = false;
     const buffer = strip.buffer;
     let sxPx = Math.round(sx * size.dpr);
     let swPx = Math.max(1, Math.round(sourceWidth * size.dpr));
-    let shPx = size.height * size.dpr;
+    let shPx = Math.min(buffer.height, Math.max(1, Math.floor(size.height * size.dpr)));
     if (sxPx < 0) {
         swPx += sxPx;
         sxPx = 0;
@@ -1590,6 +1598,8 @@ function revealAt(canvas, startSeconds, hold) {
     if (swPx < 1) {
         return false;
     }
+    const destH = Math.max(1, canvas.height);
+    ctx.imageSmoothingEnabled = destH !== shPx;
     ctx.drawImage(
         buffer,
         sxPx,
@@ -1599,7 +1609,7 @@ function revealAt(canvas, startSeconds, hold) {
         0,
         0,
         swPx,
-        shPx);
+        destH);
     const view = asView(frame, startSeconds);
     view.viewSeconds = 0;
     view.ViewSeconds = 0;

@@ -373,8 +373,10 @@ public partial class Viewer : ComponentBase
 
     private string CaliperText => CaliperUv.ToString("0", invariant) + " мкВ";
 
+    private int RowPx => Math.Max(1, (int)Math.Round(pitchPx));
+
     private string LabelStyle =>
-        $"height:{pitchPx.ToString("0", invariant)}px;font-size:{(pitchPx >= 20 ? 13 : pitchPx >= 14 ? 11 : 9).ToString(invariant)}px";
+        $"height:{RowPx.ToString(invariant)}px;font-size:{(RowPx >= 20 ? 13 : RowPx >= 14 ? 11 : 9).ToString(invariant)}px";
 
     private double SheetSeconds => TracePdf.PageSeconds(printLandscape, mmPerSec) * 0.998;
 
@@ -447,7 +449,7 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=39");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=40");
             resizeRef = DotNetObjectReference.Create(this);
             glideRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
@@ -1979,7 +1981,7 @@ public partial class Viewer : ComponentBase
             ViewSeconds = visible,
             ShownSeconds = Clamp(viewStart),
             StripPixels = columns,
-            TraceHeight = pitchPx * waves.Length,
+            TraceHeight = RowPx * waves.Length,
             Count = waves.Length,
             Probes = probeMarks,
             ProbeLanePx = ProbeLanePx,
@@ -2224,6 +2226,13 @@ public partial class Viewer : ComponentBase
         var end = pps > 0 ? Math.Ceiling(rawEnd * pps) / pps : rawEnd;
         if (end > recording.RecordedSpanSeconds)
             end = recording.RecordedSpanSeconds;
+        if (end < shown + covered)
+        {
+            origin = Math.Max(0, shown + covered - (end - origin));
+            if (pps > 0)
+                origin = Math.Floor(origin * pps) / pps;
+        }
+
         span = end - origin;
         return span >= 0.05;
     }
@@ -2268,7 +2277,7 @@ public partial class Viewer : ComponentBase
             ViewSeconds = visible,
             ShownSeconds = shown,
             StripPixels = columns,
-            TraceHeight = pitchPx * waves.Length,
+            TraceHeight = RowPx * waves.Length,
             Count = waves.Length,
             Probes = probeMarks,
             ProbeLanePx = ProbeLanePx,
