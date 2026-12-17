@@ -337,6 +337,17 @@ function clock(seconds) {
     return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
 }
 
+function fullClock(seconds) {
+    const whole = Math.max(0, Math.floor(Number(seconds) || 0));
+    const hours = Math.floor(whole / 3600);
+    const minutes = Math.floor(whole / 60) % 60;
+    const rest = whole % 60;
+    if (hours > 0) {
+        return hours + ":" + String(minutes).padStart(2, "0") + ":" + String(rest).padStart(2, "0");
+    }
+    return minutes + ":" + String(rest).padStart(2, "0");
+}
+
 function dragVideo(bar, panel) {
     let originX = 0;
     let originY = 0;
@@ -1593,15 +1604,24 @@ export function drawStudyScale(canvas, frame) {
         });
     }
 
-    ctx.fillStyle = "#3d4a5c";
-    ctx.font = "11px Segoe UI, sans-serif";
-    ctx.textBaseline = "middle";
-    ctx.fillText(clock(0), 8, height / 2);
-    const endLabel = clock(duration);
-    const wide = ctx.measureText(endLabel).width;
-    ctx.fillText(endLabel, Math.max(28, width - wide - 8), height / 2);
+    const shown = numberOf(frame, "shownSeconds", "ShownSeconds");
+    const view = numberOf(frame, "viewSeconds", "ViewSeconds") || numberOf(frame, "visibleSeconds", "VisibleSeconds");
+    let windowPx = 48;
+    if (duration > 0 && view > 0) {
+        const x = Math.max(0, Math.min(width - 8, (shown / duration) * width));
+        const w = Math.max(12, Math.min(width - x, (view / duration) * width));
+        windowPx = w;
+        ctx.fillStyle = "rgba(27, 110, 194, 0.28)";
+        ctx.fillRect(x, 1, w, height - 2);
+        ctx.strokeStyle = "#1b6ec2";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, 1.5, Math.max(1, w - 1), height - 3);
+    }
 
     const input = canvas.parentElement.querySelector("input.scrub");
+    if (input) {
+        input.style.setProperty("--window", Math.round(windowPx) + "px");
+    }
     watchStudyTip(input, duration);
 }
 
@@ -1634,8 +1654,11 @@ function watchStudyTip(input, duration) {
     input.dataset.studyTip = "1";
     input.addEventListener("mousemove", (event) => {
         const width = input.getBoundingClientRect().width || 1;
-        const probe = probeAtStudy(Number(input.dataset.studyDuration) || 0, width, event.offsetX);
-        showProbeTip(probe ? probe.name : "", event.clientX, event.clientY);
+        const duration = Number(input.dataset.studyDuration) || 0;
+        const seconds = duration > 0 ? (event.offsetX / width) * duration : 0;
+        const probe = probeAtStudy(duration, width, event.offsetX);
+        const time = fullClock(seconds);
+        showProbeTip(probe ? time + " · " + probe.name : time, event.clientX, event.clientY);
     });
     input.addEventListener("mouseleave", () => showProbeTip("", 0, 0));
 }

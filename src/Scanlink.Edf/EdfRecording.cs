@@ -114,6 +114,51 @@ public sealed class EdfRecording : IDisposable
 
     public static EdfRecording Open(Stream stream) => Open(stream, ownsStream: false);
 
+    public bool HasAnnotations => _annotationSignals.Length > 0;
+
+    public long AnnotationOrigin => _headerBytes;
+
+    public long AnnotationStride => _recordSize;
+
+    /// <summary>
+    /// Метки из уже прочитанного куска файла. Каналы кривых не разбираются.
+    /// Кусок должен начинаться на границе блока, иначе блок на стыке пропускается.
+    /// </summary>
+    public void CollectAnnotations(long sliceStart, ReadOnlySpan<byte> slice, ICollection<EdfAnnotation> into)
+    {
+        if (_annotationSignals.Length == 0 || _recordSize <= 0 || slice.Length == 0 || DataRecordCount <= 0)
+            return;
+
+        var dataStart = _headerBytes;
+        var dataEnd = dataStart + (long)DataRecordCount * _recordSize;
+        var from = Math.Max(sliceStart, dataStart);
+        var to = Math.Min(sliceStart + slice.Length, dataEnd);
+        if (to <= from)
+            return;
+
+        var first = (int)((from - dataStart) / _recordSize);
+        var last = (int)((to - 1 - dataStart) / _recordSize);
+        for (var record = first; record <= last && record < DataRecordCount; record++)
+        {
+            foreach (var signal in _annotationSignals)
+            {
+                var length = checked((int)((long)Signals[signal].SamplesPerRecord * _bytesPerSample));
+                if (length <= 0)
+                    continue;
+                var position = dataStart + (long)record * _recordSize + _signalOffset[signal];
+                var local = position - sliceStart;
+                if (local < 0 || local + length > slice.Length)
+                    continue;
+                foreach (var tal in TalParser.Parse(slice.Slice((int)local, length)))
+                {
+                    if (tal.Text.Length == 0)
+                        continue;
+                    into.Add(new EdfAnnotation(tal.OnsetSeconds, tal.DurationSeconds, tal.Text));
+                }
+            }
+        }
+    }
+
     public IReadOnlyList<EdfAnnotation> ReadAnnotations()
     {
         ThrowIfDisposed();

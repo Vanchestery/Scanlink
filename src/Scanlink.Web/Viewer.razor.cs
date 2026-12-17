@@ -120,6 +120,7 @@ public partial class Viewer : ComponentBase
     private string? error;
     private bool loading;
     private bool redrawQueued;
+    private bool scaleQueued;
     private double stripOrigin = -1;
     private double stripSpan;
     private bool stripLock;
@@ -439,7 +440,7 @@ public partial class Viewer : ComponentBase
 
         if (firstRender)
         {
-            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=33");
+            module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/trace.js?v=34");
             resizeRef = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("bindVideo", videoPanel, resizeRef);
             await ApplyStudyVideo();
@@ -482,6 +483,17 @@ public partial class Viewer : ComponentBase
         {
             aeegPaintPending = false;
             await PaintAeeg();
+        }
+        if (scaleQueued && !string.IsNullOrEmpty(studyScale.Id))
+        {
+            scaleQueued = false;
+            try
+            {
+                await PaintScale();
+            }
+            catch (JSException)
+            {
+            }
         }
         if (!redrawQueued)
             return;
@@ -2475,6 +2487,7 @@ public partial class Viewer : ComponentBase
             }
 
             Swap(opened, slice, file.Name, remoteWindow: true);
+            _ = LoadLocalMarks(loadGeneration);
             return true;
         }
         catch (JSException)
@@ -3331,6 +3344,86 @@ public partial class Viewer : ComponentBase
         reportPreparing = false;
         reportOpen = true;
         await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadLocalMarks(int generation)
+    {
+        var source = recording;
+        if (source is null || module is null || !source.HasAnnotations || source.AnnotationStride <= 0)
+            return;
+
+        var found = new List<EdfAnnotation>();
+        var stride = source.AnnotationStride;
+        var recordsPerRead = Math.Max(1, (int)Math.Min(int.MaxValue, (2L * 1024 * 1024) / stride));
+        var step = recordsPerRead * stride;
+        var total = (long)source.DataRecordCount * stride;
+        var origin = source.AnnotationOrigin;
+        try
+        {
+            for (long offset = 0; offset < total; offset += step)
+            {
+                if (generation != loadGeneration || !ReferenceEquals(recording, source))
+                    return;
+                var count = Math.Min(step, total - offset);
+                var bytes = await module.InvokeAsync<byte[]>("readFileRange", origin + offset, origin + offset + count);
+                if (bytes is null || bytes.Length == 0)
+                    continue;
+                source.CollectAnnotations(origin + offset, bytes, found);
+            }
+        }
+        catch (JSException)
+        {
+            return;
+        }
+        catch (JSDisconnectedException)
+        {
+            return;
+        }
+
+        if (generation != loadGeneration || !ReferenceEquals(recording, source))
+            return;
+
+        probeMarks = found
+            .Where(item => item.DurationSeconds is > 0 && !string.IsNullOrWhiteSpace(item.Text))
+            .OrderBy(item => item.OnsetSeconds)
+            .Select(item => new ProbeSpan
+            {
+                Start = item.OnsetSeconds,
+                Seconds = item.DurationSeconds!.Value,
+                Name = item.Text.Trim(),
+            })
+            .ToArray();
+        protocolProbes = probeMarks
+            .Select(item => new ProtocolProbe(item.Name, item.Start, item.Seconds))
+            .ToArray();
+        try
+        {
+            scaleQueued = true;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (JSException)
+        {
+        }
+    }
+
+    private async Task PaintScale()
+    {
+        if (module is null || recording is null || string.IsNullOrEmpty(studyScale.Id))
+            return;
+
+        var visible = VisibleSeconds;
+        await module.InvokeVoidAsync("drawStudyScale", studyScale, new DrawFrame
+        {
+            StartSeconds = viewStart,
+            VisibleSeconds = visible,
+            ViewSeconds = visible,
+            ShownSeconds = viewStart,
+            TotalSeconds = recording.RecordedSpanSeconds,
+            Probes = probeMarks,
+        });
     }
 
     private void ReadProbeMarks()

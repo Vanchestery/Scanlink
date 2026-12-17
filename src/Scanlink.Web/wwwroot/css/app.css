@@ -1811,12 +1811,12 @@ canvas.ruler, canvas.aeeg {
 
 .study-scale .scrub::-webkit-slider-thumb {
     appearance: none;
-    width: 14px;
-    height: 14px;
-    margin-top: 2px;
+    width: var(--window, 48px);
+    height: 18px;
+    margin-top: 0;
     border: none;
-    border-radius: 50%;
-    background: #1b6ec2;
+    border-radius: 2px;
+    background: transparent;
     cursor: pointer;
 }
 
@@ -1827,11 +1827,11 @@ canvas.ruler, canvas.aeeg {
 }
 
 .study-scale .scrub::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
+    width: var(--window, 48px);
+    height: 18px;
     border: none;
-    border-radius: 50%;
-    background: #1b6ec2;
+    border-radius: 2px;
+    background: transparent;
     cursor: pointer;
 }
 
